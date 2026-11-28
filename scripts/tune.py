@@ -42,7 +42,7 @@ EXPERIMENTS: dict[str, dict[str, float]] = {
     "buffer30": {"buffer_generations": 30},
     "buffer50": {"buffer_generations": 50},
     "episodes100": {"episodes_per_generation": 100},
-    "episodes400": {"episodes_per_generation": 400},
+    "episodes800": {"episodes_per_generation": 800},
     "sims50": {"simulations": 50},
     "sims200": {"simulations": 200},
     "cpuct0.75": {"c_puct": 0.75},

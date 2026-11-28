@@ -11,7 +11,7 @@ metric:
 parameters:
   # Names of EXPERIMENTS in scripts/tune.py.
   experiment:
-    values: [base, steps50, steps400, buffer30, buffer50, episodes100, episodes400, sims50, sims200, cpuct0.75, cpuct2.5, explore-all, noise0.4, lr3e-4, lr3e-3, batch256, net2x64, net4x32]
+    values: [base, steps50, steps400, buffer30, buffer50, episodes100, episodes800, sims50, sims200, cpuct0.75, cpuct2.5, explore-all, noise0.4, lr3e-4, lr3e-3, batch256, net2x64, net4x32]
   seed:
     values: [0]
 # Windows has no /usr/bin/env, so the command is spelled out. It goes through `uv run`: a bare

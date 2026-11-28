@@ -10,6 +10,9 @@ Dirichlet alpha 는 10 / 평균 합법수다. 평균 합법수는 랜덤 AI 둘�
 채널 64, 100판, 버퍼 10세대, 50세대)은 학습 시드 0~9 가 45·50세대에서 모두 선수·후수 무패였다
 (Windows CPU, torch 스레드 1). 시드와 설정 비교는 저장소에 남기지 않은 일회성 스크립트로 쟀다.
 
+2026-11-29, 나노 군의. 처음 값(200판, 버퍼 10세대, 스텝 200, lr 1e-3, c_puct 1.25, 첫 4수,
+epsilon 0.25, alpha 1.09)을 Optuna 시도 t056 으로 바꿨다. 시험 판으로는 아직 재지 않았다.
+
 - 첫 9수: 처음 설정의 후수 패배 국면에서 신경망이 지는 수를 비기는 수로 보고 있었다. 모든 수를
   temperature 1 로 두자 가치 일치율이 0.5 안팎에서 0.76 으로 올랐다. 드문 국면을 겪지 못한 것이
   원인이라는 것은 추정이다.
@@ -47,11 +50,13 @@ TICTACTOE_SELF_PLAY = SelfPlayConfig(
     exploration_moves=9,
 )
 
+# Optuna 시도 t056 (아래 `NANO_GUNGI_TRAINING` 의 주석). 처음 alpha 1.09 는 10 / 평균 합법수
+# 9.206 이었다.
 NANO_GUNGI_SELF_PLAY = SelfPlayConfig(
     simulations=100,
-    # 평균 합법수 9.206. 측정 보고 도구(`scripts.measurement_report`)의 평균 분기 계수.
-    root_noise=RootNoise(alpha=1.09, epsilon=0.25),
-    exploration_moves=4,
+    root_noise=RootNoise(alpha=0.95, epsilon=0.237),
+    exploration_moves=2,
+    c_puct=1.4,
 )
 
 # 구조와 학습 양은 spec 에 없는 값이다. 틱택토는 07 에서 골랐고, 나노는 처음 값이라 나노 검증(09)
@@ -111,12 +116,17 @@ LEVEL_RANDOM_PROBABILITIES = tuple(percent / 100 for percent in range(5, 100, 5)
 LEVEL_OPPONENTS = (1, 5)
 
 NANO_GUNGI_NETWORK = ResNetConfig(blocks=4, channels=64)
+# 자가 대국과 학습의 값은 Optuna study `nano-optuna`(`scripts.optimize`, 계산량 4M, 학습 시드 0)의
+# 시도 t056 이다. 연습용 판 191/200 으로 공동 2위였고, 상위권 범위의 가운데라 골랐다. 시드 하나라
+# 상위권 사이의 1~3판 차이는 잡음일 수 있다. 400판 x 100회 x 100세대(`NANO_GUNGI_GENERATIONS`)가
+# study 의 계산량과 같다.
 NANO_GUNGI_TRAINING = TrainingConfig(
     self_play=NANO_GUNGI_SELF_PLAY,
-    episodes_per_generation=200,
-    buffer_generations=10,
-    steps_per_generation=200,
+    episodes_per_generation=400,
+    buffer_generations=39,
+    steps_per_generation=114,
     batch_size=128,
+    learning_rate=1e-3,
     checkpoint_every=5,
     parallel_games=64,
     evaluation_cache=100_000,
