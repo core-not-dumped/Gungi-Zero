@@ -1,7 +1,10 @@
-"""나노 군의의 하이퍼파라미터를 Optuna 로 찾는 합성 루트.
+"""나노·미니 군의의 하이퍼파라미터를 Optuna 로 찾는 합성 루트.
 
 uv run python -m scripts.optimize --trials 100      # 작업자 하나. 여러 터미널에서 함께 띄운다
 uv run python -m scripts.optimize --report          # 지금까지의 상위 시도
+uv run python -m scripts.optimize --game mini-gungi --trials 100   # 미니 (ADR-0010)
+
+`--game` 마다 study·journal·탐색 범위·채점·계산량 기본값이 다르다. 미니는 아래 "미니" 절을 본다.
 
 같은 `--journal` 파일을 쓰는 작업자들은 한 study 를 나눠 한다. `--trials` 는 작업자마다가 아니라
 study 전체에서 끝낸(완료와 중단) 시도의 수이고, 함께 돌던 작업자들 때문에 조금 넘을 수 있다.
@@ -15,6 +18,16 @@ study 전체에서 끝낸(완료와 중단) 시도의 수이고, 함께 돌던 �
 - 시도마다 wandb run 하나를 남긴다. 체크포인트는 마지막 것만 둔다.
 
 모든 시도의 학습 시드가 같다. 상위 설정은 시드를 바꿔 다시 확인하고, 시험 판은 고른 설정에만 쓴다.
+
+## 미니 (ADR-0010)
+
+- 탐색 방식은 `MINI_METHOD`(티켓 02 에서 확인한 것)이고, 판 수·버퍼·배치는 옮겨 온 값으로 고정한다.
+  고르는 값은 lr, 세대당 학습 스텝, 학습 탐색 횟수, 신경망이다. PUCT 면 c_puct·ε 를 더한다.
+- 점수는 연습 시작 판 50개에서 상대 패널(`scripts.shared.panel`)과 둔 승점의 합이다(최대 500).
+  중간 보고(25·50·75%)는 신경망이 아닌 네 상대(랜덤 AI, 탐색 AI 깊이 1·2·3, 최대 400)로만 매긴다 —
+  다섯 번째 상대(신경망)는 한 판씩 두어 느리다. 마지막 점수는 끝의 체크포인트 셋에서 패널 전체의
+  평균이다.
+- study 에 패널의 지문을 남기고, 다르면 멈춘다. 패널은 Optuna 를 시작한 뒤 바꾸지 않는다.
 """
 
 from __future__ import annotations
@@ -36,15 +49,26 @@ from scripts.shared.dev_trials import DEV_CACHE, cached_dev_trials
 from scripts.shared.grading import grade_trials
 from scripts.shared.loggers import WANDB_PROJECT, PrintingLogger, TeeLogger, WandbLogger
 from scripts.shared.overrides import apply_overrides
+from scripts.shared.panel import CHEAP_OPPONENTS, MINI_PANEL, PANEL_OPPONENTS, Panel, panel_scorer
 from scripts.shared.setups import SETUPS, GameSetup
 from scripts.shared.solution import SOLUTION_PATH, load_solution_of
 from scripts.shared.training import CHECKPOINT_ROOT
 from scripts.shared.training import run as train_run
 
 GAME = "nano-gungi"
+MINI = "mini-gungi"
+GAMES = (GAME, MINI)
 # git 에 넣지 않는다.
 JOURNAL_PATH = Path("optuna/nano.journal")
 STUDY_NAME = "nano-optuna"
+MINI_JOURNAL_PATH = Path("optuna/mini.journal")
+MINI_STUDY_NAME = "mini-optuna"
+# 미니의 자가 대국 탐색 방식. 4단계가 고르고 티켓 02 가 미니에서 확인했다 (ADR-0010).
+MINI_METHOD = "gumbel"
+# 미니 시도마다의 자가 대국 탐색 횟수의 합. **잠정**: 티켓 02 의 Gumbel 세대 시간(탐색 100, 약 32초)
+# 으로 학습 약 75분 + 채점 = 시도 하나 약 1.5시간인 140세대 x 100판 x 100회다. 터미널 4개가 함께
+# 돌면 세대가 느려지므로, 실행을 시작한 뒤 첫 시도의 시간을 보고 다시 정한다.
+MINI_BUDGET = 1_400_000
 # 시도마다의 자가 대국 탐색 횟수의 합. 튜닝의 기준 설정(200판 x 100회 x 100세대)의 두 배다.
 BUDGET = 4_000_000
 # 세대가 너무 적으면 학습이라 할 수 없다.
@@ -100,6 +124,38 @@ def suggest(trial: optuna.trial.BaseTrial) -> dict[str, float]:
     return {**values, "blocks": blocks, "channels": channels}
 
 
+MINI_FIRST_TRIALS: tuple[dict[str, Any], ...] = (
+    # 옮겨 온 값 (`MINI_GUNGI_*`).
+    {"simulations": 100, "steps_per_generation": 200, "learning_rate": 1e-3, "network": "4x64"},
+)
+# PUCT 로 미니를 튜닝하면 처음 설정에 더하는 값.
+_MINI_FIRST_PUCT = {"c_puct": 1.25, "dirichlet_epsilon": 0.25}
+
+
+def suggest_mini(trial: optuna.trial.BaseTrial, method: str = MINI_METHOD) -> dict[str, Any]:
+    """미니 시도의 값 (ADR-0010). 범위는 옮겨 온 값(lr 1e-3, 스텝 200, 탐색 100, 4x64)을 가운데쯤에
+    두고 나노의 범위(`docs/hyperparameter-search.md`)에서 넓혔다. 나노 t056 의 lr 1e-3 이 범위
+    끝이었다."""
+    values: dict[str, Any] = {
+        "method": method,
+        "learning_rate": trial.suggest_float("learning_rate", 1e-4, 3e-3, log=True),
+        "steps_per_generation": trial.suggest_int("steps_per_generation", 50, 400, log=True),
+        "simulations": trial.suggest_int("simulations", 50, 200, step=25),
+    }
+    if method == "puct":
+        values["c_puct"] = trial.suggest_float("c_puct", 1.0, 3.0)
+        values["dirichlet_epsilon"] = trial.suggest_float("dirichlet_epsilon", 0.15, 0.35)
+    blocks, channels = NETWORKS[trial.suggest_categorical("network", list(NETWORKS))]
+    return {**values, "blocks": blocks, "channels": channels}
+
+
+def first_trials(game: str, method: str = MINI_METHOD) -> tuple[dict[str, Any], ...]:
+    if game == GAME:
+        return FIRST_TRIALS
+    extra = _MINI_FIRST_PUCT if method == "puct" else {}
+    return tuple({**params, **extra} for params in MINI_FIRST_TRIALS)
+
+
 def generations_for(budget: int, episodes: float, simulations: float) -> int:
     """계산량 `budget` 을 쓰는 세대 수."""
     return max(MINIMUM_GENERATIONS, round(budget / (episodes * simulations)))
@@ -124,15 +180,17 @@ def open_storage(path: Path) -> JournalStorage:
     return JournalStorage(JournalFileBackend(str(path), lock_obj=JournalFileOpenLock(str(path))))
 
 
-def enqueue_first_trials(study: optuna.Study, journal: Path) -> None:
+def enqueue_first_trials(
+    study: optuna.Study, journal: Path, trials: Sequence[Mapping[str, Any]] = FIRST_TRIALS
+) -> None:
     """`FIRST_TRIALS` 를 study 에 한 번만 넣는다. 함께 시작한 작업자들이 서로 보기 전에 넣으면 같은
     설정이 두 번 돌아, 잠그고 확인한다.
     """
     lock = JournalFileOpenLock(f"{journal}.first-trials")
     lock.acquire()
     try:
-        for params in FIRST_TRIALS:
-            study.enqueue_trial(params, skip_if_exists=True)
+        for params in trials:
+            study.enqueue_trial(dict(params), skip_if_exists=True)
     finally:
         lock.release()
 
@@ -147,6 +205,12 @@ def start_wandb(mode: Literal["online", "offline", "disabled"], study: str) -> A
 
 
 def run_name(number: int, params: Mapping[str, Any]) -> str:
+    if "buffer_generations" not in params:
+        return (
+            f"mini t{number:03d} · 탐색{params['simulations']}"
+            f" 스텝{params['steps_per_generation']} lr{params['learning_rate']:.2g}"
+            f" · {params['network']}"
+        )
     return (
         f"t{number:03d} · 버퍼{params['buffer_generations']}"
         f" 판{params['episodes_per_generation']} 탐색{params['simulations']}"
@@ -163,12 +227,14 @@ class _Reporting:
         trial: optuna.Trial,
         reports: Mapping[int, int],
         score: Callable[[int], float],
+        metric: str = "dev/passed_so_far",
     ) -> None:
         self._logger = logger
         self._trial = trial
         # 세대 → 백분율.
         self._reports = {generation: percent for percent, generation in reports.items()}
         self._score = score
+        self._metric = metric
 
     def config(self, values: Mapping[str, Any]) -> None:
         self._logger.config(values)
@@ -180,7 +246,7 @@ class _Reporting:
             return
         # 체크포인트는 기록보다 먼저 저장된다.
         passed = self._score(step)
-        self._logger.log({**metrics, "dev/passed_so_far": passed}, step)
+        self._logger.log({**metrics, self._metric: passed}, step)
         self._trial.report(passed, percent)
         if self._trial.should_prune():
             raise optuna.TrialPruned(f"{percent}% 에서 {passed}")
@@ -256,6 +322,74 @@ def _objective(
     return objective
 
 
+def _mini_objective(
+    args: argparse.Namespace, score: Callable[[Path, str, Sequence[str]], Mapping[str, float]]
+) -> Callable[[optuna.Trial], float]:
+    """미니의 시도: 상대 패널 승점으로 채점한다 (ADR-0010). 나머지는 나노의 시도와 같다."""
+
+    def objective(trial: optuna.Trial) -> float:
+        overrides = suggest_mini(trial, args.method)
+        base = SETUPS[MINI]
+        episodes = base.training.episodes_per_generation
+        generations = generations_for(args.budget, episodes, overrides["simulations"])
+        every, reports, final = report_schedule(generations)
+        setup = apply_overrides(base, {**overrides, "checkpoint_every": every})
+        started = datetime.now()
+        directory = args.checkpoint_root / f"mini-t{trial.number:03d}-{started:%Y%m%d-%H%M%S}"
+        trial.set_user_attr("generations", generations)
+        trial.set_user_attr("checkpoint_dir", str(directory))
+
+        wandb_run = start_wandb(args.wandb, args.study)
+        wandb_run.name = run_name(trial.number, trial.params)
+        logger = TeeLogger(PrintingLogger(), WandbLogger(wandb_run))
+
+        def cheap(generation: int) -> float:
+            path = checkpoint_path(directory, generation)
+            return score(path, args.method, CHEAP_OPPONENTS)["total"]
+
+        try:
+            logger.config(
+                {
+                    "trial": trial.number,
+                    "params": dict(trial.params),
+                    "method": args.method,
+                    "budget": args.budget,
+                    "checkpoint_dir": str(directory),
+                }
+            )
+            train_run(
+                setup,
+                logger=_Reporting(logger, trial, dict(reports), cheap, "panel/cheap_so_far"),
+                generations=generations,
+                checkpoint_dir=directory,
+                seed=args.seed,
+                device=args.device,
+            )
+            results = [
+                score(checkpoint_path(directory, generation), args.method, PANEL_OPPONENTS)
+                for generation in final
+            ]
+            value = sum(result["total"] for result in results) / len(results)
+            last = {f"panel/{name}": points for name, points in results[-1].items()}
+            logger.log({"panel/points": value, **last}, step=generations)
+            wandb_run.summary["panel/points"] = value
+            for file in sorted(directory.glob("generation-*.pt"))[:-1]:
+                file.unlink()
+            return value
+        except optuna.TrialPruned:
+            wandb_run.summary["pruned"] = True
+            for file in sorted(directory.glob("generation-*.pt"))[:-1]:
+                file.unlink()
+            raise
+        finally:
+            wandb_run.finish()
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+    return objective
+
+
 def stop_after_failures() -> Callable[[optuna.Study, optuna.trial.FrozenTrial], None]:
     """실패가 `FAILURES_IN_A_ROW` 번 이어지면 이 작업자를 멈추는 콜백."""
     failures = 0
@@ -288,10 +422,25 @@ def report(study: optuna.Study, top: int = 10) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Optuna 로 하이퍼파라미터를 찾는다")
-    parser.add_argument("--study", default=STUDY_NAME)
-    parser.add_argument("--journal", type=Path, default=JOURNAL_PATH)
+    parser.add_argument("--game", choices=GAMES, default=GAME)
+    parser.add_argument("--study", help=f"기본은 {STUDY_NAME}, 미니는 {MINI_STUDY_NAME}")
+    parser.add_argument(
+        "--journal", type=Path, help=f"기본은 {JOURNAL_PATH}, 미니는 {MINI_JOURNAL_PATH}"
+    )
     parser.add_argument("--trials", type=int, default=100, help="study 전체에서 끝낼 시도 수")
-    parser.add_argument("--budget", type=int, default=BUDGET, help="시도마다의 자가 대국 탐색 횟수")
+    parser.add_argument(
+        "--budget",
+        type=int,
+        help=f"시도마다의 자가 대국 탐색 횟수. 기본은 나노 {BUDGET}, 미니 {MINI_BUDGET}",
+    )
+    parser.add_argument(
+        "--method", choices=("puct", "gumbel"), default=MINI_METHOD, help="미니의 자가 대국 방식"
+    )
+    parser.add_argument(
+        "--panel-checkpoint",
+        type=Path,
+        help="미니 상대 패널의 다섯 번째 상대. 기본은 ADR-0010 의 것",
+    )
     parser.add_argument("--seed", type=int, default=0, help="학습의 시드")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--solution", type=Path, default=SOLUTION_PATH)
@@ -299,6 +448,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--wandb", choices=("online", "offline", "disabled"), default="online")
     parser.add_argument("--report", action="store_true", help="실험하지 않고 상위 시도를 찍는다")
     args = parser.parse_args(argv)
+    mini = args.game == MINI
+    args.study = args.study or (MINI_STUDY_NAME if mini else STUDY_NAME)
+    args.journal = args.journal or (MINI_JOURNAL_PATH if mini else JOURNAL_PATH)
+    args.budget = args.budget or (MINI_BUDGET if mini else BUDGET)
     if min(args.trials, args.budget) < 1:
         parser.error("--trials 와 --budget 은 1 이상이다")
 
@@ -321,6 +474,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         study.set_user_attr("budget", args.budget)
     elif study_budget != args.budget:
         parser.error(f"이 study 의 --budget 은 {study_budget} 이다")
+    if mini:
+        return _optimize_mini(parser, args, study)
     enqueue_first_trials(study, args.journal)
 
     try:
@@ -338,6 +493,44 @@ def main(argv: Sequence[str] | None = None) -> int:
                 stop_after_failures(),
             ],
             # GPU 메모리 부족 같은 실패는 그 시도만 실패로 두고 이어 간다.
+            catch=(RuntimeError,),
+        )
+    print(report(study))
+    return 0
+
+
+def _optimize_mini(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, study: optuna.Study
+) -> int:
+    panel = MINI_PANEL
+    if args.panel_checkpoint is not None:
+        panel = Panel(args.panel_checkpoint, panel.checkpoint_method, panel.checkpoint_sha256)
+    try:
+        fingerprint, score = panel_scorer(
+            SETUPS[MINI],
+            panel,
+            simulations=SETUPS[MINI].evaluation_simulations,
+            device=args.device,
+        )
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    # 상대 패널이나 방식이 다른 시도는 한 study 에서 견줄 수 없다.
+    for name, value in (("panel", fingerprint), ("method", args.method)):
+        saved = study.user_attrs.get(name)
+        if saved is None:
+            study.set_user_attr(name, value)
+        elif saved != value:
+            parser.error(f"이 study 의 {name} 은 {saved} 이다 (지금 {value})")
+    enqueue_first_trials(study, args.journal, first_trials(MINI, args.method))
+    torch.set_num_threads(1)
+    finished = (optuna.trial.TrialState.COMPLETE, optuna.trial.TrialState.PRUNED)
+    if len(study.get_trials(deepcopy=False, states=finished)) < args.trials:
+        study.optimize(
+            _mini_objective(args, score),
+            callbacks=[
+                optuna.study.MaxTrialsCallback(args.trials, states=finished),
+                stop_after_failures(),
+            ],
             catch=(RuntimeError,),
         )
     print(report(study))

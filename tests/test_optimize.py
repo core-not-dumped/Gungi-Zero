@@ -276,3 +276,96 @@ def test_workers_starting_together_queue_the_first_trials_once(tmp_path: Path) -
 
     study = optuna.load_study(study_name="s", storage=open_storage(path))
     assert len(study.trials) == len(FIRST_TRIALS)
+
+
+def test_the_mini_ranges_and_the_method_values() -> None:
+    from scripts.optimize import suggest_mini
+
+    study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=0))
+    seen: dict[str, list] = {}
+    for _ in range(200):
+        trial = study.ask()
+        suggest_mini(trial, "gumbel")
+        for name, value in trial.params.items():
+            seen.setdefault(name, []).append(value)
+        study.tell(trial, 0.0)
+
+    bounds = {
+        "learning_rate": (1e-4, 3e-3),
+        "steps_per_generation": (50, 400),
+        "simulations": (50, 200),
+    }
+    for name, (low, high) in bounds.items():
+        assert low <= min(seen[name]) <= max(seen[name]) <= high, name
+    assert set(seen) == set(bounds) | {"network"}
+    puct = suggest_mini(
+        optuna.trial.FixedTrial(
+            {
+                "learning_rate": 1e-3,
+                "steps_per_generation": 200,
+                "simulations": 100,
+                "c_puct": 1.5,
+                "dirichlet_epsilon": 0.2,
+                "network": "6x64",
+            }
+        ),
+        "puct",
+    )
+    setup = optimize.apply_overrides(SETUPS["mini-gungi"], puct)
+    assert setup.training.self_play.c_puct == 1.5
+    assert setup.training.episodes_per_generation == 100
+
+
+def test_a_mini_trial_is_scored_by_the_panel_and_pruned_on_the_cheap_opponents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.shared.panel import CHEAP_OPPONENTS, PANEL_OPPONENTS
+
+    world = fake_world(monkeypatch, lambda number, generation: 0)
+    asked: list[tuple[int, tuple]] = []
+
+    def fake_scorer(setup: Any, panel: Any, **options: Any):
+        def score(path: Path, method: str, names: Any) -> dict:
+            asked.append((int(path.stem.split("-")[1]), tuple(names)))
+            assert method == "gumbel"
+            return {**dict.fromkeys(names, 10.0), "total": 10.0 * len(names)}
+
+        return "panel-fingerprint", score
+
+    monkeypatch.setattr(optimize, "panel_scorer", fake_scorer)
+    args = ["--game", "mini-gungi", "--trials", "1", *arguments(tmp_path)]
+
+    assert optimize.main(args) == 0
+
+    study = optuna.load_study(
+        study_name="mini-optuna", storage=open_storage(tmp_path / "journal.log")
+    )
+    [trial] = study.trials
+    assert study.user_attrs["panel"] == "panel-fingerprint"
+    assert study.user_attrs["method"] == "gumbel"
+    # 첫 시도는 옮겨 온 값이다.
+    assert trial.params["steps_per_generation"] == 200
+    [(setup, generations)] = world["setups"]
+    assert setup.training.self_play.gumbel is not None
+    assert setup.start_walk_plies == (0, 8)
+    _, reports, final = report_schedule(generations)
+    assert [g for g, names in asked if names == CHEAP_OPPONENTS] == [g for _, g in reports]
+    assert [g for g, names in asked if names == PANEL_OPPONENTS] == final
+    assert trial.value == 50.0
+
+
+def test_a_mini_study_refuses_another_panel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_world(monkeypatch, lambda number, generation: 0)
+    fingerprints = iter(["first", "second"])
+
+    def fake_scorer(setup: Any, panel: Any, **options: Any):
+        return next(fingerprints), lambda path, method, names: {"total": 0.0}
+
+    monkeypatch.setattr(optimize, "panel_scorer", fake_scorer)
+    args = ["--game", "mini-gungi", "--trials", "1", *arguments(tmp_path)]
+    optimize.main(args)
+
+    with pytest.raises(SystemExit):
+        optimize.main(["--game", "mini-gungi", "--trials", "2", *arguments(tmp_path)])
