@@ -22,7 +22,7 @@ def save_generations(directory: Path, numbers: tuple[int, ...]) -> None:
         torch.save(network.state_dict(), directory / f"generation-{number:04d}.pt")
 
 
-def some_openings(setup: Any, count: int, solution: Path | None = None) -> Openings:
+def some_openings(setup: Any, count: int, solution: Path | None = None, **_: Any) -> Openings:
     """풀이 대신 초기 국면에서 한 수를 둔 판들."""
     game = setup.game
     start = game.initial_position()

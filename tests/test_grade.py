@@ -27,7 +27,7 @@ def save_network(game_name: str, path: Path, seed: int = 0) -> Path:
     return path
 
 
-def two_openings(setup: Any, count: int, solution: Path | None = None) -> Openings:
+def two_openings(setup: Any, count: int, solution: Path | None = None, **_: Any) -> Openings:
     game = setup.game
     start = game.initial_position()
     moves = game.legal_moves(start)[:count]
@@ -106,3 +106,28 @@ def test_a_solved_game_is_graded_on_its_trial_positions(
 def test_a_missing_checkpoint_is_refused() -> None:
     with pytest.raises(SystemExit):
         grade.main(["--checkpoint", "none.pt"])
+
+
+def test_the_chosen_opening_set_reaches_the_openings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = save_network("mini-gungi", tmp_path / "generation-0001.pt")
+    asked: list[str] = []
+
+    def record(setup: Any, count: int, solution: Path | None = None, **options: Any) -> Openings:
+        asked.append(options["opening_set_name"])
+        return two_openings(setup, count)
+
+    monkeypatch.setattr(grade, "openings_for", record)
+    arguments = ["--game", "mini-gungi", "--checkpoint", str(file), "--openings", "1"]
+    arguments += ["--simulations", "2", "--device", "cpu", "--opening-set", "practice"]
+
+    assert grade.main(arguments) == 0
+    assert asked == ["practice"]
+
+
+def test_a_solved_game_refuses_another_opening_set(tmp_path: Path) -> None:
+    file = save_network("nano-gungi", tmp_path / "generation-0001.pt")
+
+    with pytest.raises(SystemExit):
+        grade.main(["--checkpoint", str(file), "--opening-set", "practice"])

@@ -58,3 +58,12 @@ def test_more_openings_than_the_game_has_is_refused() -> None:
     # 첫 수는 아홉 가지뿐이다.
     with pytest.raises(ValueError, match="시작 판"):
         balanced_openings(GAME, 10, plies=(1, 1), depth=1, seed=0)
+
+
+def test_excluded_board_keys_are_drawn_again() -> None:
+    first = balanced_openings(GAME, 5, plies=(2, 4), depth=2, seed=3)
+    exclude = [GAME.board_key(position) for position in first]
+
+    again = balanced_openings(GAME, 5, plies=(2, 4), depth=2, seed=3, exclude=exclude)
+
+    assert not {GAME.board_key(position) for position in again} & set(exclude)

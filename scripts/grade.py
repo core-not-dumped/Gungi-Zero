@@ -24,7 +24,7 @@ from ai.base import AI
 from ai.random_play import RandomAI
 from eval.ladder import play_pair
 from scripts.shared.grading import grade_trials
-from scripts.shared.openings import SOLVED_GAMES, openings_for
+from scripts.shared.openings import OPENING_SETS, SOLVED_GAMES, openings_for
 from scripts.shared.players import checkpoint_player
 from scripts.shared.setups import SEARCH_METHODS, SETUPS, GameSetup
 from scripts.shared.solution import SOLUTION_PATH
@@ -33,10 +33,13 @@ Player = Callable[[int], AI[Any, Any]]
 
 
 def grade_matches(
-    setup: GameSetup, count: int, opponents: Sequence[tuple[str, Player]]
+    setup: GameSetup,
+    count: int,
+    opponents: Sequence[tuple[str, Player]],
+    opening_set: str = OPENING_SETS[0],
 ) -> Callable[[Player], dict[str, Any]]:
     """AI 를 상대들과 두게 해 채점하는 함수."""
-    openings = openings_for(setup, count)
+    openings = openings_for(setup, count, opening_set_name=opening_set)
 
     def grade(player: Player) -> dict[str, Any]:
         matches = []
@@ -76,13 +79,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--solution", type=Path, default=SOLUTION_PATH)
     parser.add_argument("--openings", type=int, default=20, help="풀이가 없는 게임의 시작 판 수")
     parser.add_argument("--opponent", type=Path, help="풀이가 없는 게임에서 함께 둘 기준 세대")
+    parser.add_argument(
+        "--opening-set",
+        choices=OPENING_SETS,
+        default=OPENING_SETS[0],
+        help="미니 군의의 시작 판 묶음 (ADR-0010). 기본은 완료를 판정하는 시험 시작 판",
+    )
     args = parser.parse_args(argv)
     setup = SETUPS[args.game]
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     simulations = args.simulations or setup.evaluation_simulations
     solved = setup.name in SOLVED_GAMES
-    if solved and args.opponent:
-        parser.error("풀이가 있는 게임은 시험 판으로 채점한다. --opponent 를 쓰지 않는다")
+    if solved and (args.opponent or args.opening_set != OPENING_SETS[0]):
+        parser.error("풀이가 있는 게임은 시험 판으로 채점한다. --opponent·--opening-set 은 없다")
     files = [*args.checkpoint, *([args.opponent] if args.opponent else [])]
     missing = [str(file) for file in files if not file.is_file()]
     if missing:
@@ -105,7 +114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ]
             if args.opponent:
                 opponents.append((str(args.opponent), player_of(args.opponent)))
-            grade = grade_matches(setup, args.openings, opponents)
+            grade = grade_matches(setup, args.openings, opponents, args.opening_set)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

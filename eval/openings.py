@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Hashable
+from collections.abc import Hashable, Iterable
 
 from games.base import Game, MoveT, PositionT
 
@@ -42,15 +42,17 @@ def balanced_openings(
     plies: tuple[int, int],
     depth: int,
     seed: int,
+    exclude: Iterable[Hashable] = (),
 ) -> tuple[PositionT, ...]:
     """초기 국면에서 `plies` 범위의 수만큼 무작위로 두어 닿는, 서로 다른(`board_key`) 시작 판들.
 
     끝난 국면과 `depth` 수 안에 승패가 강제되는 국면은 버린다. `depth` 보다 깊은 곳에서 정해지는
-    판은 남는다. `count` 개를 찾지 못하면 `ValueError` 다.
+    판은 남는다. `board_key` 가 `exclude` 에 있는 판도 버리고 다시 뽑는다 — 다른 묶음과 겹치지
+    않게 한다. `count` 개를 찾지 못하면 `ValueError` 다.
     """
     rng = random.Random(seed)
     found: dict[Hashable, PositionT] = {}
-    seen: set[Hashable] = set()
+    seen: set[Hashable] = set(exclude)
     for _ in range(count * _TRIES_PER_OPENING):
         if len(found) == count:
             break

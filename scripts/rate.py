@@ -45,7 +45,7 @@ from scripts.shared.hyperparameters import (
     EVALUATION_TEMPERATURE,
 )
 from scripts.shared.loggers import WANDB_PROJECT, PrintingLogger, TeeLogger, WandbLogger
-from scripts.shared.openings import openings_for
+from scripts.shared.openings import OPENING_SETS, openings_for
 from scripts.shared.players import RANDOM, checkpoint_player
 from scripts.shared.run_names import rating_name
 from scripts.shared.setups import SETUPS
@@ -137,6 +137,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--openings", type=int, default=ELO_OPENINGS, help="대진마다의 시작 판 수")
     parser.add_argument("--simulations", type=int, help="기본은 그 게임의 평가 탐색 횟수")
     parser.add_argument("--solution", type=Path, default=SOLUTION_PATH)
+    parser.add_argument(
+        "--opening-set",
+        choices=OPENING_SETS,
+        default=OPENING_SETS[0],
+        help="미니 군의의 시작 판 묶음 (ADR-0010). 기본은 시험 시작 판",
+    )
     parser.add_argument("--generations", type=int, nargs="+", help="이 세대들만 잰다. 기본은 전부")
     parser.add_argument("--workers", type=int, default=1, help="대진을 두는 프로세스 수")
     parser.add_argument("--wandb", choices=("online", "offline", "disabled"), default="online")
@@ -156,7 +162,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         files = {generation: files[generation] for generation in sorted(set(args.generations))}
 
     try:
-        openings = openings_for(setup, args.openings, args.solution)
+        openings = openings_for(
+            setup, args.openings, args.solution, opening_set_name=args.opening_set
+        )
     except (OSError, ValueError) as error:
         parser.error(str(error))
     # 대진은 저장한 순번(1부터, 0 은 랜덤 AI)으로 짜고 세대 번호로 바꾼다.
@@ -182,6 +190,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "anchor": "random",
                 "openings": args.openings,
                 "openings_from": openings.source,
+                "opening_set": args.opening_set,
                 "openings_fingerprint": openings.fingerprint,
                 "solution": str(args.solution),
                 "gaps": list(ELO_GAPS),

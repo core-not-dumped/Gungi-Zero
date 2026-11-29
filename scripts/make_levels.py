@@ -61,7 +61,7 @@ from scripts.shared.levels import (
     save_levels,
     with_copied_weights,
 )
-from scripts.shared.openings import openings_for
+from scripts.shared.openings import OPENING_SETS, openings_for
 from scripts.shared.players import (
     RANDOM,
     checkpoint_player,
@@ -236,7 +236,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     setup = SETUPS[settings["game"]]
     elo = settings["elo"]
     # 점수를 잰 것과 같은 시작 판이어야 점수를 한 축에 맞출 수 있다.
-    openings = openings_for(setup, elo["openings"], Path(elo["solution"]))
+    # 묶음을 남기지 않은 기록은 그때 하나뿐이던 시험 시작 판이다.
+    opening_set = elo.get("opening_set", OPENING_SETS[0])
+    try:
+        openings = openings_for(
+            setup, elo["openings"], Path(elo["solution"]), opening_set_name=opening_set
+        )
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     if openings.fingerprint != elo["openings_fingerprint"]:
         parser.error("Elo 를 잰 때와 시작 판이 다르다. Elo 를 다시 잰다")
     ratings: dict[int, float] = dict(summary["ratings"])
