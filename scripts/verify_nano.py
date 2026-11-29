@@ -3,6 +3,7 @@
 uv run python -m scripts.solve_nano                    # 풀이가 없으면 먼저 만든다
 uv run python -m scripts.verify_nano --device cuda     # 처음부터 학습하고 잰다
 uv run python -m scripts.verify_nano --device cuda --checkpoint <파일>   # 저장한 세대만 잰다
+uv run python -m scripts.verify_nano --device cuda --checkpoint-dir <폴더> --resume  # 잇는다
 
 학습한 MCTS AI 가 시험 판 200개를 모두 통과하면 종료 코드가 0, 아니면 1 이다.
 층마다의 성적과 진단(가치 일치율, 최선수 비율)을 함께 낸다. 학습 없이 wandb 를
@@ -26,6 +27,7 @@ import torch
 from ai.checkpoint import generation_of, load_network
 from ai.mcts import MCTS, MCTSAI
 from ai.network import Network
+from ai.training import ResumeError
 from eval.best_move_rate import BestMoveRate, best_move_rate
 from eval.perfect import PerfectAI
 from eval.reachable import reachable_positions
@@ -41,11 +43,16 @@ from scripts.shared.hyperparameters import (
     NANO_GUNGI_EVALUATION_TEMPERATURE,
     NANO_GUNGI_GENERATIONS,
 )
-from scripts.shared.loggers import WANDB_PROJECT, PrintingLogger, TeeLogger, WandbLogger
+from scripts.shared.loggers import (
+    PrintingLogger,
+    TeeLogger,
+    WandbLogger,
+    start_training_wandb,
+)
 from scripts.shared.run_names import evaluation_name, training_name
 from scripts.shared.setups import SETUPS
 from scripts.shared.solution import SOLUTION_PATH, load_solution_of
-from scripts.shared.training import new_checkpoint_dir
+from scripts.shared.training import RESUME_HELP, new_checkpoint_dir
 from scripts.shared.training import run as train_run
 from scripts.shared.trials import fingerprint, involves_stacking, nano_trials
 
@@ -178,11 +185,11 @@ def metrics_of(result: NanoVerification) -> dict[str, float]:
     return metrics
 
 
-def start_wandb(mode: Literal["online", "offline", "disabled"]) -> Any:
-    """wandb run 을 연다. torch 처럼 무거워 쓸 때 import 한다."""
-    import wandb
-
-    return wandb.init(project=WANDB_PROJECT, job_type="verify-nano", mode=mode)
+def start_wandb(
+    mode: Literal["online", "offline", "disabled"], resume_from: Path | None = None
+) -> Any:
+    """wandb run 을 연다. `resume_from` 은 이어 할 학습의 폴더다 (`start_training_wandb`)."""
+    return start_training_wandb(mode, "verify-nano", resume_from=resume_from)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -196,15 +203,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--solution", type=Path, default=SOLUTION_PATH)
     parser.add_argument("--wandb", choices=("online", "offline", "disabled"), default="online")
+    parser.add_argument("--resume", action="store_true", help=RESUME_HELP)
     args = parser.parse_args(argv)
     if args.generations < 1:
         parser.error("--generations 는 1 이상이다")
+    if args.resume and (args.checkpoint_dir is None or args.checkpoint is not None):
+        parser.error("--resume 은 이을 --checkpoint-dir 이 있어야 하고 --checkpoint 와 쓰지 않는다")
 
     setup = SETUPS["nano-gungi"]
     # 풀이가 없거나 낡았으면 학습에 시간을 쓰기 전에 멈춘다.
     solution = load_solution_of(setup, args.solution)
-    wandb_run = start_wandb(args.wandb)
-    if args.checkpoint is None:
+    directory = args.checkpoint_dir or new_checkpoint_dir(setup.name, args.seed)
+    try:
+        wandb_run = start_wandb(args.wandb, directory if args.resume else None)
+    except FileNotFoundError as error:
+        parser.error(str(error))
+    if args.checkpoint is not None:
+        wandb_run.name = evaluation_name(setup.name, args.checkpoint)
+    # 이어 연 run 은 처음 이름을 그대로 둔다.
+    elif not getattr(wandb_run, "resumed", False):
         wandb_run.name = training_name(
             setup.name,
             seed=args.seed,
@@ -212,21 +229,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             steps=setup.training.steps_per_generation,
             started=datetime.now(),
         )
-    else:
-        wandb_run.name = evaluation_name(setup.name, args.checkpoint)
     logger = TeeLogger(PrintingLogger(), WandbLogger(wandb_run))
     started = time.perf_counter()
     if args.checkpoint is None:
-        directory = args.checkpoint_dir or new_checkpoint_dir(setup.name, args.seed)
         logger.config({"checkpoint_dir": str(directory)})
-        network: torch.nn.Module = train_run(
-            setup,
-            logger=logger,
-            generations=args.generations,
-            checkpoint_dir=directory,
-            seed=args.seed,
-            device=args.device,
-        )
+        try:
+            network: torch.nn.Module = train_run(
+                setup,
+                logger=logger,
+                generations=args.generations,
+                checkpoint_dir=directory,
+                seed=args.seed,
+                device=args.device,
+                resume=args.resume,
+                logger_run_id=getattr(wandb_run, "id", None),
+            )
+        except (FileExistsError, ResumeError) as error:
+            wandb_run.finish()
+            parser.error(str(error))
         step = args.generations
     else:
         # 튜닝으로 구조를 바꿔 학습한 것일 수 있어 구조는 가중치에서 읽는다.

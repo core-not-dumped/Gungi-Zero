@@ -16,7 +16,14 @@ from typing import Any
 import numpy as np
 import torch
 
-from ai.checkpoint import has_checkpoints, save_network
+from ai.checkpoint import (
+    ResumeState,
+    checkpoint_path,
+    has_checkpoints,
+    load_resume,
+    save_network,
+    save_resume,
+)
 from ai.logger import Logger
 from ai.network import to_tensor
 from ai.self_play import SelfPlayConfig, SelfPlayResult, TrainingSample
@@ -69,6 +76,10 @@ class TrainingConfig:
             raise ValueError(f"evaluation_cache 는 0 이상이다: {self.evaluation_cache}")
 
 
+class ResumeError(ValueError):
+    """학습을 이을 수 없다: 설정이 다르거나, 이을 상태가 없거나, 이미 끝까지 학습했다."""
+
+
 def seed_everything(seed: int) -> None:
     """Python·numpy·torch 의 전역 난수를 고정한다. 신경망을 만들기 **전에** 부른다."""
     random.seed(seed)
@@ -88,6 +99,9 @@ def train(
     seed: int,
     device: torch.device | str = "cpu",
     start_position: Callable[[random.Random], PositionT] | None = None,
+    resume: bool = False,
+    config_hash: str = "",
+    logger_run_id: str | None = None,
 ) -> None:
     """`network`(`Network` 프로토콜을 따르는 모듈)를 `generations` 세대 학습시킨다.
 
@@ -99,6 +113,13 @@ def train(
     `start_position` 은 자가 대국 한 판을 시작할 국면을 고른다. 대국마다 한 번, 학습의 난수를
     받아 부른다. 없으면 모든 대국이 초기 국면에서 시작한다.
 
+    체크포인트를 남길 때마다 같은 폴더의 `resume.pt`(`ai.checkpoint.ResumeState`)에 그 세대,
+    optimizer, 학습 루프 난수, `config_hash`(부르는 쪽이 정한 설정의 요약), `logger_run_id` 를
+    덮어쓴다. `resume` 이면 "체크포인트가 있으면 멈춤" 대신 그 세대의 가중치·optimizer·난수에서
+    이어 `generations` 세대까지 학습한다. 이을 상태가 없거나, `config_hash` 가 저장한 값과 다르거나,
+    이미 `generations` 세대까지 학습했으면 시작하기 전에 `ResumeError` 다. 리플레이 버퍼는 저장하지
+    않아 빈 버퍼에서 다시 채운다 — 이어 한 학습은 끊기지 않은 학습과 가중치가 다를 수 있다.
+
     같은 시드, 같은 처음 가중치, 같은 설정은 CPU 에서 같은 세대 가중치를 만든다. `parallel_games` 를
     바꾸면 평가를 묶는 크기가 달라져 부동소수점 끝자리부터 갈릴 수 있다. `self_play_workers` 는
     대국마다의 시드와 시작 국면을 바꾸지 않는다 — 판을 따로따로 평가하는 신경망이면 같은 결과이고,
@@ -106,21 +127,30 @@ def train(
 
     작업자 프로세스는 처음에 띄워 학습 내내 쓰고, 끝나거나 예외로 멈추면 닫는다.
     """
+    resumed = _resumed_state(checkpoint_dir, config_hash, generations) if resume else None
     # 다른 학습의 세대가 섞이면 세대 사이의 비교가 조용히 틀린다.
-    if has_checkpoints(checkpoint_dir):
+    if resumed is None and has_checkpoints(checkpoint_dir):
         raise FileExistsError(f"이미 체크포인트가 있는 곳이다: {checkpoint_dir}")
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
+    if resumed is not None:
+        weights = checkpoint_path(checkpoint_dir, resumed.generation)
+        network.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True))
     network.to(device)
     optimizer = torch.optim.Adam(
         network.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay
     )
     # 대국의 시드와 배치 추출이 모두 여기서 나온다.
     rng = random.Random(seed)
+    first = 1
+    if resumed is not None:
+        optimizer.load_state_dict(resumed.optimizer)
+        rng.setstate(resumed.rng_state)
+        first = resumed.generation + 1
     buffer: deque[list[TrainingSample]] = deque(maxlen=config.buffer_generations)
 
     with SelfPlayWorkers(game, network, config, device=device) as workers:
-        for generation in range(1, generations + 1):
+        for generation in range(first, generations + 1):
             network.eval()
             games = draw_games(rng, config.episodes_per_generation, start_position)
             results, stats = workers.play(games)
@@ -134,7 +164,32 @@ def train(
             # 저장하는 세대는 기록보다 체크포인트가 먼저 있도록 한다.
             if generation % config.checkpoint_every == 0 or generation == generations:
                 save_network(network, checkpoint_dir, generation)
+                state = ResumeState(
+                    generation,
+                    optimizer.state_dict(),
+                    rng.getstate(),
+                    config_hash,
+                    logger_run_id,
+                )
+                save_resume(checkpoint_dir, state)
             logger.log(metrics, step=generation)
+
+
+def _resumed_state(checkpoint_dir: Path, config_hash: str, generations: int) -> ResumeState:
+    """이어 할 상태. 이을 수 없으면 `ResumeError` 다."""
+    try:
+        state = load_resume(checkpoint_dir)
+    except FileNotFoundError as error:
+        raise ResumeError(str(error)) from error
+    if state.config_hash != config_hash:
+        raise ResumeError(
+            f"설정이 저장한 학습과 다르다 (저장 {state.config_hash[:8]}…, 지금 {config_hash[:8]}…)"
+        )
+    if not checkpoint_path(checkpoint_dir, state.generation).is_file():
+        raise ResumeError(f"{state.generation}세대의 체크포인트가 없다: {checkpoint_dir}")
+    if state.generation >= generations:
+        raise ResumeError(f"이미 {state.generation}세대까지 학습했다 (--generations {generations})")
+    return state
 
 
 def draw_games(

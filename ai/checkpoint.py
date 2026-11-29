@@ -2,11 +2,16 @@
 
 이름은 `generation-0042.pt` 꼴이고 폴더 하나가 학습 한 번이다. 파일에는 `state_dict` 만 있어
 신경망 구조는 가중치에서 읽어 낸다. 그래서 구조를 바꿔 학습한 체크포인트도 같은 방법으로 읽힌다.
+
+학습을 잇는 데 필요한 나머지(`ResumeState`)는 같은 폴더의 `resume.pt` 하나에 체크포인트를 남길
+때마다 덮어쓴다. 체크포인트 파일의 형식은 그대로다.
 """
 
 from __future__ import annotations
 
+import os
 import re
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +21,22 @@ from ai.resnet import ResNet, ResNetConfig
 from games.base import Game
 
 _NAME = re.compile(r"generation-(\d+)\.pt")
+RESUME_NAME = "resume.pt"
+
+
+@dataclass(frozen=True)
+class ResumeState:
+    """마지막으로 남긴 체크포인트에서 학습을 잇는 데 필요한 것. 리플레이 버퍼는 담지 않는다."""
+
+    # 마지막으로 남긴 체크포인트의 세대.
+    generation: int
+    optimizer: dict[str, Any]
+    # 학습 루프 난수(`random.Random`)의 `getstate()`. 대국의 시드와 배치 추출이 모두 여기서 나온다.
+    rng_state: tuple[Any, ...]
+    # 학습 설정의 요약. 다른 설정의 학습을 이어 붙이지 않게 한다.
+    config_hash: str
+    # 기록을 이어 쓸 로거의 run 이름(wandb run id). 없으면 `None`.
+    logger_run_id: str | None
 
 
 def checkpoint_path(directory: Path, generation: int) -> Path:
@@ -43,6 +64,24 @@ def generation_files(directory: Path) -> dict[int, Path]:
     if not files:
         raise ValueError(f"{directory} 에 체크포인트가 없다")
     return dict(sorted(files.items()))
+
+
+def save_resume(directory: Path, state: ResumeState) -> Path:
+    """`resume.pt` 를 덮어쓴다. 쓰다가 끊겨도 앞의 것이 남도록 다른 이름에 쓰고 바꾼다."""
+    path = directory / RESUME_NAME
+    partial = path.with_suffix(".partial")
+    torch.save(asdict(state), partial)
+    os.replace(partial, path)
+    return path
+
+
+def load_resume(directory: Path) -> ResumeState:
+    """`directory` 의 `resume.pt`. 없으면 `FileNotFoundError` 다."""
+    path = directory / RESUME_NAME
+    if not path.is_file():
+        raise FileNotFoundError(f"이어 할 학습 상태(`{RESUME_NAME}`)가 없다: {directory}")
+    values = torch.load(path, map_location="cpu", weights_only=True)
+    return ResumeState(**values)
 
 
 def save_network(network: torch.nn.Module, directory: Path, generation: int) -> Path:

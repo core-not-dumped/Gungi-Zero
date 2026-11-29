@@ -1,10 +1,14 @@
-"""학습 한 번을 차린다: 설정을 로거에 남기고 처음 가중치부터 세대 루프를 돌린다."""
+"""학습 한 번을 차린다: 설정을 로거에 남기고 처음 가중치부터(또는 이어서) 세대 루프를 돌린다."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from ai.logger import Logger, MemoryLogger
 from ai.resnet import ResNet
@@ -15,6 +19,23 @@ from scripts.shared.setups import GameSetup
 
 CHECKPOINT_ROOT = Path("checkpoints")
 
+# 이어 할 때 달라도 되는 기록. 세대 수는 늘려 잇고, 장치는 두는 수를 바꾸지 않는다 (ADR-0008).
+_RESUMABLE_CHANGES = ("generations", "device")
+
+# 이어 하기 옵션의 도움말. 명령마다 같다.
+RESUME_HELP = (
+    "--checkpoint-dir 의 마지막 저장 세대부터 --generations 세대까지 잇는다. "
+    "설정이 다르면 멈춘다. 리플레이 버퍼는 저장하지 않아 빈 버퍼에서 다시 채우므로, "
+    "끊기지 않은 학습과 가중치가 다를 수 있다"
+)
+
+
+def config_hash(settings: Mapping[str, Any]) -> str:
+    """학습 설정의 요약. 이어 할 때 달라도 되는 값(`_RESUMABLE_CHANGES`)은 넣지 않는다."""
+    kept = {key: value for key, value in settings.items() if key not in _RESUMABLE_CHANGES}
+    text = json.dumps(kept, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
+
 
 def run(
     setup: GameSetup,
@@ -24,21 +45,26 @@ def run(
     checkpoint_dir: Path,
     seed: int,
     device: str = "cpu",
+    resume: bool = False,
+    logger_run_id: str | None = None,
 ) -> ResNet:
-    """설정을 로거에 남기고 처음 가중치부터 학습한다. 마지막 세대의 신경망을 돌려준다."""
-    logger.config(
-        {
-            "game": setup.name,
-            "seed": seed,
-            "device": device,
-            "generations": generations,
-            "variant": setup.variant,
-            "network": asdict(setup.network),
-            "training": asdict(setup.training),
-            # 나머지 비율은 도달 가능하고 끝나지 않은 상태에서 균등하게 뽑는다.
-            "self_play_start": {"initial_fraction": setup.initial_start_fraction},
-        }
-    )
+    """설정을 로거에 남기고 처음 가중치부터 학습한다. 마지막 세대의 신경망을 돌려준다.
+
+    `resume` 이면 `checkpoint_dir` 의 마지막 저장 세대부터 잇는다 (`ai.training.train`).
+    `logger_run_id` 는 다음에 이을 때 같은 기록(wandb run)에 쓰도록 `resume.pt` 에 남긴다.
+    """
+    settings = {
+        "game": setup.name,
+        "seed": seed,
+        "device": device,
+        "generations": generations,
+        "variant": setup.variant,
+        "network": asdict(setup.network),
+        "training": asdict(setup.training),
+        # 나머지 비율은 도달 가능하고 끝나지 않은 상태에서 균등하게 뽑는다.
+        "self_play_start": {"initial_fraction": setup.initial_start_fraction},
+    }
+    logger.config({**settings, "resumed": True} if resume else settings)
     seed_everything(seed)
     network = ResNet(setup.game.tensor_shape, setup.game.action_space_size, setup.network)
     fraction = setup.initial_start_fraction
@@ -54,6 +80,9 @@ def run(
         seed=seed,
         device=device,
         start_position=start_position,
+        resume=resume,
+        config_hash=config_hash(settings),
+        logger_run_id=logger_run_id,
     )
     return network
 

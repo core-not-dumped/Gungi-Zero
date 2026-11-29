@@ -128,7 +128,7 @@ def test_the_command_trains_or_loads_then_reports_the_criterion_in_its_status(
     monkeypatch.setattr(verify_nano, "load_solution_of", lambda setup, path: "solution")
     monkeypatch.setattr(verify_nano, "nano_trials", lambda solution: ())
     monkeypatch.setattr(verify_nano, "fingerprint", lambda game, trials: "abc")
-    monkeypatch.setattr(verify_nano, "start_wandb", lambda mode: run)
+    monkeypatch.setattr(verify_nano, "start_wandb", lambda mode, *_: run)
     monkeypatch.setattr(verify_nano, "train_run", fake_train)
     monkeypatch.setattr(verify_nano, "evaluate_network", lambda *args, **kwargs: result)
 
@@ -180,7 +180,7 @@ def test_a_saved_checkpoint_can_be_evaluated_without_training(
     monkeypatch.setattr(verify_nano, "load_solution_of", lambda setup, path: "solution")
     monkeypatch.setattr(verify_nano, "nano_trials", lambda solution: ())
     monkeypatch.setattr(verify_nano, "fingerprint", lambda game, trials: "abc")
-    monkeypatch.setattr(verify_nano, "start_wandb", lambda mode: run)
+    monkeypatch.setattr(verify_nano, "start_wandb", lambda mode, *_: run)
     monkeypatch.setattr(verify_nano, "train_run", never)
     monkeypatch.setattr(verify_nano, "evaluate_network", evaluate)
 
@@ -196,3 +196,13 @@ def test_a_saved_checkpoint_can_be_evaluated_without_training(
     assert all("time/training_seconds" not in metrics for metrics, _ in run.logged)
     # 체크포인트의 세대에 적는다.
     assert run.logged[-1][1] == 42
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [["--resume"], ["--resume", "--checkpoint-dir", "x", "--checkpoint", "y"]],
+    ids=["no-folder", "with-a-checkpoint"],
+)
+def test_resuming_needs_a_folder_to_resume(arguments: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        verify_nano.main(arguments)

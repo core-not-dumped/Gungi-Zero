@@ -11,10 +11,11 @@ import numpy as np
 import pytest
 import torch
 
+from ai.checkpoint import load_resume
 from ai.logger import MemoryLogger
 from ai.resnet import ResNet, ResNetConfig
 from ai.self_play import SelfPlayConfig
-from ai.training import TrainingConfig, seed_everything, train
+from ai.training import ResumeError, TrainingConfig, seed_everything, train
 from games.base import Game
 from games.mini_gungi import Gungi, PieceType, Placement
 from games.nano_gungi import NANO_GUNGI
@@ -226,7 +227,7 @@ def same(one: dict[str, torch.Tensor], other: dict[str, torch.Tensor]) -> bool:
 def test_every_generation_leaves_a_checkpoint(tmp_path: Path) -> None:
     network = train_resnet(tmp_path, seed=0)
 
-    paths = sorted(tmp_path.iterdir())
+    paths = sorted(tmp_path.glob("generation-*.pt"))
     assert [path.name for path in paths] == ["generation-0001.pt", "generation-0002.pt"]
     first, second = (load(path) for path in paths)
     assert not same(first, second)
@@ -325,7 +326,7 @@ def test_checkpoints_are_kept_every_few_generations_and_at_the_end(tmp_path: Pat
         seed=0,
     )
 
-    assert sorted(path.name for path in tmp_path.iterdir()) == [
+    assert sorted(path.name for path in tmp_path.glob("generation-*.pt")) == [
         "generation-0002.pt",
         "generation-0004.pt",
         "generation-0005.pt",
@@ -392,3 +393,68 @@ def test_the_number_of_workers_does_not_change_the_generations(tmp_path: Path) -
         load(tmp_path / "1" / "generation-0001.pt"), load(tmp_path / "1" / "generation-0002.pt")
     )
     assert trained[1] == trained[2]
+
+
+def train_resnet_to(
+    directory: Path, generations: int, *, resume: bool = False, config_hash: str = "a", **changes
+) -> MemoryLogger:
+    """버퍼가 한 세대뿐이면 버퍼를 저장하지 않아도 이어 한 학습이 끊기지 않은 학습과 같다."""
+    game = TicTacToe()
+    seed_everything(0)
+    network = ResNet(game.tensor_shape, game.action_space_size, ResNetConfig(1, 8))
+    logger = MemoryLogger()
+    train(
+        game,
+        network,
+        small_config(checkpoint_every=2, buffer_generations=1, **changes),
+        generations=generations,
+        logger=logger,
+        end_reason=lambda position: "end",
+        checkpoint_dir=directory,
+        seed=0,
+        resume=resume,
+        config_hash=config_hash,
+    )
+    return logger
+
+
+def test_a_resumed_run_continues_from_the_last_checkpoint(tmp_path: Path) -> None:
+    train_resnet_to(tmp_path / "whole", 4)
+    train_resnet_to(tmp_path / "resumed", 2)
+
+    logger = train_resnet_to(tmp_path / "resumed", 4, resume=True)
+
+    names = [path.name for path in sorted((tmp_path / "whole").glob("generation-*.pt"))]
+    assert names == ["generation-0002.pt", "generation-0004.pt"]
+    assert [path.name for path in sorted((tmp_path / "resumed").glob("generation-*.pt"))] == names
+    # 세대 번호(기록의 step)가 이어진다.
+    assert [step for step, _ in logger.records] == [3, 4]
+    # 가중치·optimizer·학습 난수를 이었다. 버퍼가 한 세대라 끊기지 않은 학습과 같다.
+    assert same(
+        load(tmp_path / "whole" / "generation-0004.pt"),
+        load(tmp_path / "resumed" / "generation-0004.pt"),
+    )
+
+
+def test_the_resume_state_follows_the_last_checkpoint(tmp_path: Path) -> None:
+    train_resnet_to(tmp_path, 3)
+
+    state = load_resume(tmp_path)
+    assert (state.generation, state.config_hash, state.logger_run_id) == (3, "a", None)
+
+
+def test_another_config_is_not_resumed(tmp_path: Path) -> None:
+    train_resnet_to(tmp_path, 2)
+
+    with pytest.raises(ResumeError, match="설정"):
+        train_resnet_to(tmp_path, 4, resume=True, config_hash="b")
+    assert sorted(path.name for path in tmp_path.glob("generation-*.pt")) == ["generation-0002.pt"]
+
+
+def test_a_finished_run_or_a_folder_without_a_resume_state_is_not_resumed(tmp_path: Path) -> None:
+    train_resnet_to(tmp_path / "done", 2)
+
+    with pytest.raises(ResumeError, match="이미"):
+        train_resnet_to(tmp_path / "done", 2, resume=True)
+    with pytest.raises(ResumeError, match=r"resume\.pt"):
+        train_resnet_to(tmp_path / "empty", 2, resume=True)

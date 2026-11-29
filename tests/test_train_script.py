@@ -10,7 +10,7 @@ from ai.logger import MemoryLogger
 from ai.resnet import ResNetConfig
 from games.mini_gungi import Gungi
 from scripts.shared.setups import SETUPS, GameSetup, gungi_variant
-from scripts.shared.training import run
+from scripts.shared.training import config_hash, run
 from scripts.train import main
 from tests.solver_helpers import SMALL_NANO
 
@@ -108,7 +108,7 @@ def test_the_command_runs_a_tictactoe_generation(
 
     assert main(["--checkpoint-dir", str(tmp_path)]) == 0
 
-    assert [path.name for path in tmp_path.iterdir()] == ["generation-0001.pt"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["generation-0001.pt", "resume.pt"]
     config, generation = (json.loads(line) for line in capsys.readouterr().out.splitlines())
     assert config["game"] == "tictactoe"
     assert generation["step"] == 1
@@ -155,3 +155,40 @@ def test_the_start_rule_is_recorded_and_injected(fraction: float, tmp_path: Path
         assert metrics["self_play/length_max"] == 2
     else:
         assert metrics["self_play/length_max"] == 1
+
+
+def test_the_command_resumes_where_the_last_checkpoint_left_off(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(SETUPS, "tictactoe", small("tictactoe"))
+    assert main(["--checkpoint-dir", str(tmp_path)]) == 0
+    capsys.readouterr()
+
+    assert main(["--checkpoint-dir", str(tmp_path), "--generations", "3", "--resume"]) == 0
+
+    names = sorted(path.name for path in tmp_path.glob("generation-*.pt"))
+    assert names == ["generation-0001.pt", "generation-0002.pt", "generation-0003.pt"]
+    config, *generations = (json.loads(line) for line in capsys.readouterr().out.splitlines())
+    assert config["resumed"] is True
+    assert [generation["step"] for generation in generations] == [2, 3]
+
+
+def test_the_command_refuses_to_resume_another_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(SETUPS, "tictactoe", small("tictactoe"))
+    assert main(["--checkpoint-dir", str(tmp_path)]) == 0
+
+    with pytest.raises(SystemExit):
+        main(["--checkpoint-dir", str(tmp_path), "--generations", "2", "--resume", "--seed", "1"])
+    with pytest.raises(SystemExit):
+        main(["--checkpoint-dir", str(tmp_path), "--generations", "2"])
+    with pytest.raises(SystemExit):
+        main(["--generations", "2", "--resume"])
+
+
+def test_the_device_and_the_generations_may_change_when_resuming() -> None:
+    settings = {"game": "tictactoe", "seed": 0, "generations": 4, "device": "cpu"}
+
+    assert config_hash(settings) == config_hash({**settings, "generations": 9, "device": "cuda"})
+    assert config_hash(settings) != config_hash({**settings, "seed": 1})
