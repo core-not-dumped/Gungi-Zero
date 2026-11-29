@@ -228,3 +228,16 @@ def test_without_a_network_level_there_is_no_advisor() -> None:
     levels = LevelSet("nano-gungi", (Level(400, "perfect", "s.pickle"),))
 
     assert advisor(SETUP, levels, simulations=8) is None
+
+
+def test_every_board_offers_the_search_ais_after_random() -> None:
+    from scripts.play import VARIANTS, with_search_opponents
+
+    offered = with_search_opponents({})
+
+    for variant, game in VARIANTS:
+        names = [name for name, _ in offered[variant]]
+        assert names == ["랜덤 AI", "탐색 1수", "탐색 2수", "탐색 3수"]
+        _, make = offered[variant][1]
+        position = game.initial_position()
+        assert make(game, 0)(position) in game.legal_moves(position)

@@ -11,6 +11,10 @@ uv run python -m scripts.rate --game mini-gungi --checkpoint-dir <폴더> --devi
 학습과 따로 새 run 을 만든다. step 은 세대 번호다.
 wandb 를 거치지 않으려면 `--wandb disabled` 를 쓴다.
 
+`--search-depths 1 2 3` 은 탐색 AI(ADR-0010)를 참가자로 더한다. 깊이마다 랜덤 AI, 한 단계 얕은
+탐색 AI, 랜덤 AI 와 두는 세대들과 둔다. 탐색 AI 의 Elo 는 마지막 세대의 step 에 `elo/search_<깊이>`
+로 적는다.
+
 `--generations` 로 일부 세대만 잰다. `--workers` 가 1 보다 크면 대진을 프로세스 여럿에 나눠
 둔다. 프로세스마다 torch 스레드는 하나라 `--device cpu` 와 함께 쓴다.
 
@@ -46,7 +50,13 @@ from scripts.shared.hyperparameters import (
 )
 from scripts.shared.loggers import WANDB_PROJECT, PrintingLogger, TeeLogger, WandbLogger
 from scripts.shared.openings import OPENING_SETS, openings_for
-from scripts.shared.players import RANDOM, checkpoint_player
+from scripts.shared.players import (
+    RANDOM,
+    SEARCH_DEPTHS,
+    checkpoint_player,
+    search_number,
+    search_player,
+)
 from scripts.shared.run_names import rating_name
 from scripts.shared.setups import SETUPS
 from scripts.shared.solution import SOLUTION_PATH
@@ -57,6 +67,17 @@ def anchored_generations(top: int) -> list[int]:
     early = {1, 2, 5}
     regular = set(range(ELO_ANCHORED_EVERY, top + 1, ELO_ANCHORED_EVERY))
     return sorted(generation for generation in early | regular | {top} if generation <= top)
+
+
+def search_pairs(depths: Sequence[int], anchored: Sequence[int]) -> list[tuple[int, int]]:
+    """탐색 AI 의 대진: 깊이마다 랜덤 AI, 한 단계 얕은 탐색 AI, 랜덤 AI 와 두는 세대들."""
+    pairs = []
+    for position, depth in enumerate(depths):
+        pairs.append((search_number(depth), RANDOM))
+        if position:
+            pairs.append((search_number(depth), search_number(depths[position - 1])))
+        pairs += [(generation, search_number(depth)) for generation in anchored]
+    return pairs
 
 
 def start_wandb(mode: Literal["online", "offline", "disabled"]) -> Any:
@@ -92,6 +113,9 @@ class Table:
         setup = self._setup
         if generation == RANDOM:
             return lambda index: RandomAI(setup.game, index)
+        if generation < RANDOM:
+            depth = -generation
+            return lambda index: search_player(setup, depth, seed=index)
         if generation not in self._players:
             self._players[generation] = checkpoint_player(
                 setup, files[generation], simulations=simulations, device=device
@@ -144,12 +168,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="미니 군의의 시작 판 묶음 (ADR-0010). 기본은 시험 시작 판",
     )
     parser.add_argument("--generations", type=int, nargs="+", help="이 세대들만 잰다. 기본은 전부")
+    parser.add_argument(
+        "--search-depths",
+        type=int,
+        nargs="+",
+        default=[],
+        help=f"참가자로 더할 탐색 AI 의 깊이 (상대 패널은 {' '.join(map(str, SEARCH_DEPTHS))})",
+    )
     parser.add_argument("--workers", type=int, default=1, help="대진을 두는 프로세스 수")
     parser.add_argument("--wandb", choices=("online", "offline", "disabled"), default="online")
     args = parser.parse_args(argv)
     setup = SETUPS[args.game]
     simulations = setup.evaluation_simulations if args.simulations is None else args.simulations
-    if min(args.openings, simulations, args.workers) < 1:
+    if min([args.openings, simulations, args.workers, *args.search_depths]) < 1:
         parser.error("--openings, --simulations, --workers 는 1 이상이다")
     try:
         files = generation_files(args.checkpoint_dir)
@@ -169,12 +200,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(error))
     # 대진은 저장한 순번(1부터, 0 은 랜덤 AI)으로 짜고 세대 번호로 바꾼다.
     generations = [RANDOM, *files]
+    anchored = [generations[i] for i in anchored_generations(len(files))]
     pairs = [
         (generations[high], generations[low])
         for high, low in ladder_pairs(
             len(files), gaps=ELO_GAPS, anchored=anchored_generations(len(files))
         )
     ]
+    pairs += search_pairs(sorted(set(args.search_depths)), anchored)
     wandb_run = start_wandb(args.wandb)
     wandb_run.name = rating_name(setup.name, args.checkpoint_dir)
     logger = TeeLogger(PrintingLogger(), WandbLogger(wandb_run))
@@ -194,7 +227,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "openings_fingerprint": openings.fingerprint,
                 "solution": str(args.solution),
                 "gaps": list(ELO_GAPS),
-                "anchored": [generations[i] for i in anchored_generations(len(files))],
+                "anchored": anchored,
+                "search_depths": sorted(set(args.search_depths)),
                 "prior_draws": ELO_PRIOR_DRAWS,
                 "simulations": simulations,
                 "temperature": EVALUATION_TEMPERATURE,
@@ -220,9 +254,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     curve = [(generation, round(ratings[generation], 1)) for generation in files]
     for generation, rating in curve:
         logger.log({"elo/rating": rating}, step=generation)
+    searches = {
+        depth: round(ratings[search_number(depth)], 1) for depth in sorted(set(args.search_depths))
+    }
+    if searches:
+        metrics = {f"elo/search_{depth}": rating for depth, rating in searches.items()}
+        logger.log(metrics, step=curve[-1][0])
     wandb_run.finish()
     summary = {
         "ratings": curve,
+        "search_ratings": list(searches.items()),
         "pairs": [asdict(score) for score in scores],
         "seconds": round(time.perf_counter() - started, 1),
     }

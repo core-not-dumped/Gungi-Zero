@@ -3,9 +3,11 @@
 uv run python -m scripts.grade --checkpoint <파일> [<파일> …]
 uv run python -m scripts.grade --game mini-gungi --checkpoint <파일> --opponent <기준 파일>
 uv run python -m scripts.grade --method gumbel --simulations 16 --checkpoint <파일>
+uv run python -m scripts.grade --game mini-gungi --checkpoint <파일> --search-depths 1 2 3
 
 풀이가 있는 게임(나노 군의)은 시험 판 200개의 통과 수와 실패한 판의 순번을 낸다. 그 밖의 게임은
-시작 판마다 선후를 바꿔 랜덤 AI, 그리고 `--opponent` 의 세대와 둔 성적을 낸다. 체크포인트마다
+시작 판마다 선후를 바꿔 랜덤 AI, `--search-depths` 의 탐색 AI(ADR-0010), `--opponent` 의 세대와
+둔 성적을 낸다. 체크포인트마다
 JSON 한 줄이다. 완료 기준의 판정은 `scripts.verify_nano` 가 한다. 탐색 방식(`--method`)의 기본은
 PUCT 이고, Gumbel 은 노이즈를 끈다.
 """
@@ -25,7 +27,7 @@ from ai.random_play import RandomAI
 from eval.ladder import play_pair
 from scripts.shared.grading import grade_trials
 from scripts.shared.openings import OPENING_SETS, SOLVED_GAMES, openings_for
-from scripts.shared.players import checkpoint_player
+from scripts.shared.players import checkpoint_player, search_name, search_player
 from scripts.shared.setups import SEARCH_METHODS, SETUPS, GameSetup
 from scripts.shared.solution import SOLUTION_PATH
 
@@ -80,6 +82,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--openings", type=int, default=20, help="풀이가 없는 게임의 시작 판 수")
     parser.add_argument("--opponent", type=Path, help="풀이가 없는 게임에서 함께 둘 기준 세대")
     parser.add_argument(
+        "--search-depths",
+        type=int,
+        nargs="+",
+        default=[],
+        help="풀이가 없는 게임에서 함께 둘 탐색 AI 의 깊이",
+    )
+    parser.add_argument(
         "--opening-set",
         choices=OPENING_SETS,
         default=OPENING_SETS[0],
@@ -90,8 +99,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     simulations = args.simulations or setup.evaluation_simulations
     solved = setup.name in SOLVED_GAMES
-    if solved and (args.opponent or args.opening_set != OPENING_SETS[0]):
-        parser.error("풀이가 있는 게임은 시험 판으로 채점한다. --opponent·--opening-set 은 없다")
+    if solved and (args.opponent or args.search_depths or args.opening_set != OPENING_SETS[0]):
+        parser.error("풀이가 있는 게임은 시험 판으로 채점한다. 상대와 시작 판을 고르지 않는다")
+    if any(depth < 1 for depth in args.search_depths):
+        parser.error("--search-depths 는 1 이상이다")
     files = [*args.checkpoint, *([args.opponent] if args.opponent else [])]
     missing = [str(file) for file in files if not file.is_file()]
     if missing:
@@ -103,6 +114,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return lambda index: ai
 
+    def search_of(depth: int) -> Player:
+        return lambda index: search_player(setup, depth, seed=index)
+
     try:
         if solved:
             grade_trial_file = grade_trials(
@@ -112,6 +126,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             opponents: list[tuple[str, Player]] = [
                 ("random", lambda index: RandomAI(setup.game, index))
             ]
+            for depth in args.search_depths:
+                opponents.append((search_name(depth), search_of(depth)))
             if args.opponent:
                 opponents.append((str(args.opponent), player_of(args.opponent)))
             grade = grade_matches(setup, args.openings, opponents, args.opening_set)

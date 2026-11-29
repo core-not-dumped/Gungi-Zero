@@ -2,10 +2,10 @@
 
 uv run python -m scripts.play
 
-`levels/<게임>.json`(`scripts.make_levels` 가 만든다)이 있으면 그 판에서 Elo 난이도를 고를 수
-있다. 없으면 상대는 랜덤 AI 하나다. `puzzles/nano-gungi.json`(`scripts.make_puzzles`)과 풀이가
-있으면 나노 군의에서 묘수풀이를 고를 수 있다. 난이도 단계가 있는 판에서는 사람 차례에 가장 강한
-신경망의 추천수를 확률로 볼 수 있다.
+상대는 랜덤 AI 와 탐색 AI 깊이 1·2·3(ADR-0010)이다. `levels/<게임>.json`(`scripts.make_levels` 가
+만든다)이 있으면 그 판에서는 Elo 난이도도 고를 수 있다. `puzzles/nano-gungi.json`
+(`scripts.make_puzzles`)과 풀이가 있으면 나노 군의에서 묘수풀이를 고를 수 있다. 난이도 단계가
+있는 판에서는 사람 차례에 가장 강한 신경망의 추천수를 확률로 볼 수 있다.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pathlib import Path
 from ai.random_play import RandomAI
 from games.mini_gungi import MINI_GUNGI, Gungi
 from games.nano_gungi import NANO_GUNGI
+from scripts.shared.material import gungi_search_ai
 from ui.app import Advisor, App, OpponentFactory, Puzzle, PuzzleBook, run
 from ui.session import Opponent
 
@@ -33,6 +34,27 @@ OPPONENT_NAME = "랜덤 AI"
 
 def random_opponent(game: Gungi, seed: int) -> Opponent:
     return RandomAI(game, seed).choose
+
+
+# 화면에서 고르는 탐색 AI 의 깊이. 상대 패널(`scripts.shared.players.SEARCH_DEPTHS`)과 같다.
+SEARCH_DEPTHS = (1, 2, 3)
+
+
+def search_opponent(depth: int) -> OpponentFactory:
+    return lambda game, seed: gungi_search_ai(game, depth, seed).choose
+
+
+def with_search_opponents(
+    levels: dict[str, list[tuple[str, OpponentFactory]]],
+) -> dict[str, list[tuple[str, OpponentFactory]]]:
+    """판마다 랜덤 AI 바로 뒤에 탐색 AI 를 넣는다. 난이도 단계가 없는 판은 랜덤 AI 와 탐색 AI 다.
+    탐색 AI 와 Elo 단계 사이의 강약은 재지 않았다."""
+    searches = [(f"탐색 {depth}수", search_opponent(depth)) for depth in SEARCH_DEPTHS]
+    offered = {}
+    for variant, _ in VARIANTS:
+        first, *rest = levels.get(variant, [(OPPONENT_NAME, random_opponent)])
+        offered[variant] = [first, *searches, *rest]
+    return offered
 
 
 def level_options(directory: Path) -> dict[str, list[tuple[str, OpponentFactory]]]:
@@ -125,7 +147,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--solution", type=Path, default=Path("solutions/nano-gungi.pickle"))
     args = parser.parse_args(argv)
-    levels = level_options(args.levels)
+    levels = with_search_opponents(level_options(args.levels))
     puzzles = puzzle_books(args.puzzles, args.solution)
     advice = advisors(args.levels)
     run(App(VARIANTS, OPPONENT_NAME, random_opponent, levels, puzzles, advice))

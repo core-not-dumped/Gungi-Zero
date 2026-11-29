@@ -131,3 +131,18 @@ def test_a_solved_game_refuses_another_opening_set(tmp_path: Path) -> None:
 
     with pytest.raises(SystemExit):
         grade.main(["--checkpoint", str(file), "--opening-set", "practice"])
+
+
+def test_search_ais_can_be_chosen_as_opponents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = save_network("mini-gungi", tmp_path / "generation-0001.pt")
+    monkeypatch.setattr(grade, "openings_for", two_openings)
+    arguments = ["--game", "mini-gungi", "--checkpoint", str(file), "--openings", "1"]
+    arguments += ["--simulations", "2", "--device", "cpu", "--search-depths", "1", "2"]
+
+    assert grade.main(arguments) == 0
+
+    [result] = lines(capsys)
+    opponents = [match["opponent"] for match in result["matches"]]
+    assert opponents == ["random", "search-1", "search-2"]

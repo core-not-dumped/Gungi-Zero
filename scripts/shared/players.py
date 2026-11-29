@@ -1,4 +1,4 @@
-"""평가 대국의 AI: 저장한 세대로 두는 쪽과, 그 2·3위 수를 가끔 두어 약하게 한 쪽.
+"""평가 대국의 AI: 저장한 세대로 두는 쪽, 그 2·3위 수를 가끔 두어 약하게 한 쪽, 탐색 AI.
 
 Elo(`scripts.rate`, `scripts.make_levels`), 채점(`scripts.grade`), 대국 화면의 난이도
 (`scripts.shared.levels`)가 같은 AI 로 둔다.
@@ -14,13 +14,36 @@ from ai.checkpoint import load_network
 from ai.gumbel import GumbelSearch
 from ai.mcts import MCTS, MCTSAI, RunnerUpAI, Search, SearchResult
 from ai.network import Network
+from eval.alphabeta import AlphaBetaAI
 from eval.ladder import MemoizedAI
 from games.base import Game
+from games.mini_gungi import Gungi
 from scripts.shared.hyperparameters import EVALUATION_GUMBEL, EVALUATION_TEMPERATURE
+from scripts.shared.material import gungi_search_ai
 from scripts.shared.setups import SEARCH_METHODS, GameSetup
 
 # 랜덤 AI 의 번호. 세대는 1 부터다.
 RANDOM = 0
+# 상대 패널의 탐색 AI 깊이 (ADR-0010).
+SEARCH_DEPTHS = (1, 2, 3)
+
+
+def search_number(depth: int) -> int:
+    """Elo 대진에서 탐색 AI 깊이 `depth` 의 번호. 세대(1 부터)·랜덤 AI(0)와 겹치지 않게 음수다."""
+    return -depth
+
+
+def search_name(depth: int) -> str:
+    return f"search-{depth}"
+
+
+def search_player(setup: GameSetup, depth: int, seed: int) -> AlphaBetaAI[Any, Any]:
+    """`depth` 수까지 보는 탐색 AI. 군의는 말 가치의 합으로 평가하고 잡기부터 본다. 다른 게임은
+    말이 없어 끝난 국면만 가린다."""
+    game = setup.game
+    if isinstance(game, Gungi):
+        return gungi_search_ai(game, depth, seed)
+    return AlphaBetaAI(game, depth, evaluate=lambda position: 0.0, seed=seed)
 
 
 def evaluation_search(

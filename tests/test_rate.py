@@ -163,3 +163,36 @@ def test_a_generation_without_a_checkpoint_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(SystemExit):
         rate.main(["--checkpoint-dir", str(tmp_path), "--generations", "6"])
+
+
+def test_search_ais_join_the_ladder_and_get_their_own_ratings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    save_generations(tmp_path, (1, 2))
+    run = FakeRun()
+    monkeypatch.setattr(rate, "start_wandb", lambda mode: run)
+
+    arguments = ["--checkpoint-dir", str(tmp_path), "--device", "cpu", "--openings", "1"]
+    assert rate.main([*arguments, "--simulations", "2", "--search-depths", "2", "1"]) == 0
+
+    summary = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert [depth for depth, _ in summary["search_ratings"]] == [1, 2]
+    played = {(pair["player"], pair["opponent"]) for pair in summary["pairs"]}
+    # 랜덤 AI, 한 단계 얕은 탐색 AI, 랜덤 AI 와 두는 세대들(1·2).
+    assert {(-1, 0), (1, -1), (2, -1), (-2, 0), (-2, -1), (1, -2), (2, -2)} <= played
+    assert run.config["elo"]["search_depths"] == [1, 2]
+    metrics, step = run.logged[-1]
+    assert step == 2
+    assert set(metrics) == {"elo/search_1", "elo/search_2"}
+
+
+def test_search_pairs_link_each_depth_to_random_the_shallower_depth_and_the_anchors() -> None:
+    assert rate.search_pairs([1, 3], [5, 10]) == [
+        (-1, 0),
+        (5, -1),
+        (10, -1),
+        (-3, 0),
+        (-3, -1),
+        (5, -3),
+        (10, -3),
+    ]

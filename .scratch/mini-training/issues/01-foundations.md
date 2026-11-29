@@ -12,7 +12,7 @@
 
 **결정:** ADR-0010 "시작 판", "탐색 AI", Consequences(이어 학습), spec "Implementation Decisions / 시작 판·탐색 AI·이어 학습"
 
-**Status:** ready-for-agent
+**Status:** 코드와 빠른 테스트 완료 (2026-11-29). 말 가치표 검토, 4단계 실험이 끝난 뒤의 측정·`-m from_scratch` 가 남았다 (Comments)
 
 ## 시작 판
 
@@ -24,14 +24,14 @@
 
 ## 탐색 AI
 
-- [ ] `eval/` 에 탐색 AI. `games.base` 와 주입받은 평가 함수·수 순서만 쓴다. 깊이 고정 negamax 알파베타, 승패는 깊이를 반영한 큰 값, 무승부 0
-- [ ] 루트의 동점은 모두 모아 시드로 고른다. 수 순서가 고른 수를 바꾸지 않는다
-- [ ] `scripts/shared/` 에 군의 평가 함수(탑 아래 말 포함)와 말 가치표(처음 안 兵 1, 槍 3, 大 5)
+- [x] `eval/` 에 탐색 AI. `games.base` 와 주입받은 평가 함수·수 순서만 쓴다. 깊이 고정 negamax 알파베타, 승패는 깊이를 반영한 큰 값, 무승부 0
+- [x] 루트의 동점은 모두 모아 시드로 고른다. 수 순서가 고른 수를 바꾸지 않는다
+- [x] `scripts/shared/` 에 군의 평가 함수(탑 아래 말 포함)와 말 가치표(처음 안 兵 1, 槍 3, 大 5)
 - [ ] **말 가치표를 소유자가 검토한다.** 검토 결과를 이 티켓의 Comments 에 남긴다
-- [ ] 테스트: 1수 帥 잡기(깊이 1), 2수 강제승(깊이 3), 1수 패 회피(깊이 2), 가지치기 결과 = minimax(작은 변형·틱택토), 평가 함수 손 계산(후수 차례 포함), 시드 결정성
-- [ ] `scripts.shared.players` 에 깊이를 받는 탐색 AI. `rate`·`grade`·대국 화면에서 고를 수 있다
+- [x] 테스트: 1수 帥 잡기(깊이 1), 2수 강제승(깊이 3), 1수 패 회피(깊이 2), 가지치기 결과 = minimax(작은 변형·틱택토), 평가 함수 손 계산(후수 차례 포함), 시드 결정성
+- [x] `scripts.shared.players` 에 깊이를 받는 탐색 AI. `rate`·`grade`·대국 화면에서 고를 수 있다
 - [ ] 측정: 깊이 1·2·3 의 수당 시간(미니 초기 국면과 시작 판 몇 개), 깊이 1·2·3 이 시험 시작 판에서 랜덤 AI 를 선수·후수 각 몇 판 이기는지. ADR-0010 의 완료 기준 1 에 결과와 확정 문턱(98 또는 100판 전승)을 적는다
-- [ ] CLAUDE.md 에 명령과 측정을 적는다
+- [x] CLAUDE.md 에 명령과 측정을 적는다
 
 ## 이어 학습
 
@@ -44,3 +44,27 @@
 - [x] CLAUDE.md 에 이어 하기 옵션을 적는다
 
 spec: "시작 판" 12~14, "탐색 AI" 1~7, "이어 학습" 8~11.
+
+## Comments
+
+2026-11-29 (에이전트). 세 부분을 따로 커밋했다(시작 판 → 이어 학습 → 탐색 AI). 이어 학습을 말 가치표
+검토를 기다리는 동안 먼저 했다. 남은 것:
+
+- **말 가치표 검토**: 처음 안(兵 1, 槍 3, 大 5, 帥 는 승패)으로 구현했고 소유자에게 보였다. 검토
+  결과를 여기에 적는다. 바뀌면 `scripts/shared/material.py` 의 `PIECE_VALUES` 와
+  `tests/test_material.py` 의 기대값을 고친다.
+- **측정 (4단계 실험이 끝난 뒤)**: 4단계(`scripts.compare_methods`)가 컴퓨터를 비워 두고 세대 시간을
+  재는 중이라 미뤘다. 끝나면(`checkpoints/compare-methods/records.jsonl` 30줄, `compare_methods`
+  프로세스 없음) `uv run python -m scripts.measure_search --workers 8` 로 깊이 1·2·3 의 수당 시간과
+  랜덤 AI 상대 자리마다의 성적을 재고, ADR-0010 의 완료 기준 1 에 결과와 문턱(깊이 1 이 이미 98판
+  이상 이기면 100판 전승)을 적는다. 수당 시간은 `--workers 1` 로 따로 재는 것이 깨끗하다(명령은
+  시간을 작업자 없이 재고 대국만 나눈다).
+- **`-m from_scratch`**: `ai/training.py`·`ai/checkpoint.py` 를 바꿨다. 이어 하지 않는 학습은 난수를
+  쓰는 순서가 그대로이고 기존 테스트(같은 시드 = 같은 가중치 포함)가 통과했다. 4단계가 끝난 뒤에
+  `uv run pytest -m from_scratch` 로 틱택토·나노 학습 결과를 확인한다.
+- 이어 하기 옵션은 `scripts.train`·`scripts.verify_nano` 에 붙였다. `optimize`·`tune`·`compare_methods`
+  는 끝난 시도·실행을 건너뛰는 자기 방식이 있어 붙이지 않았다.
+- `scripts.train` 에 `--wandb`(기본 disabled, 그 전과 같다)를 더했다. 하루 학습(04)을 wandb 에 남기려면
+  `--wandb online` 이다.
+- `rate --search-depths` 의 탐색 AI 는 랜덤 AI, 한 단계 얕은 탐색 AI, 랜덤 AI 와 두는 세대들과 둔다.
+  Elo 는 마지막 세대의 step 에 `elo/search_<깊이>` 로 적는다.
