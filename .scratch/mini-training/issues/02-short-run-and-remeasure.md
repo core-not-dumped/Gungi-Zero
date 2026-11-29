@@ -2,7 +2,7 @@
 
 **What to build:** 옮겨 온 미니 값으로 PUCT 와 Gumbel 을 각각 50세대 학습한다. 두 마지막 세대를 연습 시작 판에서 서로 두게 해 4단계에서 고른 방식을 확인한다. 고른 방식의 마지막 세대는 상대 패널의 다섯 번째 상대가 된다. 그 체크포인트로 속도를 다시 재고, 룰 + 트리가 30% 를 넘으면 Rust 엔진을 Optuna 전에 만들지 소유자와 정한다. Optuna 시도당 계산량도 여기서 정한다.
 
-**Blocked by:** 01, 02, 03, 그리고 4단계(`.scratch/gumbel/issues/03-run-and-report.md`)의 방식 선택
+**Blocked by:** 01, 그리고 4단계(`.scratch/gumbel/issues/03-run-and-report.md`)의 방식 선택
 
 **결정:** ADR-0010 "순서" 3~4, "미니에서의 방식 확인", "방식에 따른 자가 대국 시작"
 

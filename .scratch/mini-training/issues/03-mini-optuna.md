@@ -1,8 +1,8 @@
 # 05: 미니 Optuna
 
-**What to build:** `scripts.optimize --game mini-gungi` 로 미니의 하이퍼파라미터를 찾는다. 점수는 연습 시작 판에서 상대 패널(랜덤 AI, 탐색 AI 깊이 1·2·3, 04 의 세대)을 상대로 한 승점의 합이다. 터미널 4개에서 이틀 돌리고, 상위 설정을 다른 시드로 확인해 하나를 고른다.
+**What to build:** `scripts.optimize --game mini-gungi` 로 미니의 하이퍼파라미터를 찾는다. 점수는 연습 시작 판에서 상대 패널(랜덤 AI, 탐색 AI 깊이 1·2·3, 02 의 세대)을 상대로 한 승점의 합이다. 터미널 4개에서 이틀 돌리고, 상위 설정을 다른 시드로 확인해 하나를 고른다.
 
-**Blocked by:** 04
+**Blocked by:** 02
 
 **결정:** ADR-0010 "상대 패널", "Optuna"
 
