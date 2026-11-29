@@ -9,11 +9,12 @@
 pyright 가 `tests/test_games_base.py` 에서 검사한다.
 """
 
+import pickle
 from typing import Any
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from ai.random_play import play_random_episode
@@ -336,3 +337,20 @@ def test_positions_are_immutable_and_hashable(game: Game[Any, Any], picks: list[
         attribute = "player"
         with pytest.raises(AttributeError):
             setattr(position, attribute, position.player)
+
+
+@pytest.mark.parametrize("game", GAMES)
+@settings(max_examples=20)
+@given(picks=PICKS)
+def test_the_game_and_its_positions_survive_pickling(
+    game: Game[Any, Any], picks: list[int]
+) -> None:
+    """자가 대국의 작업자 프로세스(`ai.workers`)는 게임과 국면을 pickle 로 주고받는다."""
+    copied = pickle.loads(pickle.dumps(game))
+    for position in walk(game, picks):
+        restored = pickle.loads(pickle.dumps(position))
+        assert restored == position
+        assert hash(restored) == hash(position)
+        assert copied.legal_moves(restored) == game.legal_moves(position)
+        assert copied.outcome(restored) == game.outcome(position)
+        np.testing.assert_array_equal(copied.encode(restored), game.encode(position))

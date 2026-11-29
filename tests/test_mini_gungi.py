@@ -3,6 +3,7 @@
 규칙별 fixture 는 `tests/gungi_fixtures.py` 에 있고 `tests/test_gungi_rules.py` 가 돌린다.
 """
 
+import pickle
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import replace
@@ -611,3 +612,15 @@ def test_a_tower_is_listed_from_the_bottom_with_each_owner() -> None:
 def test_a_move_off_the_board_has_no_action_index(move: GungiMove) -> None:
     with pytest.raises(ValueError):
         Gungi(MINI_GUNGI).action_index(move)
+
+
+def test_a_position_with_a_long_path_survives_pickling() -> None:
+    # 미니 군의의 수 제한(200)보다 훨씬 긴 경로. 재귀로 pickle 하면 약 330수에서 넘친다.
+    game = Gungi(replace(MINI_GUNGI, move_limit=5000, repetition_limit=5000))
+    position = play(game, game.initial_position(), *(["b2-b3", "d4-d3", "b3-b2", "d3-d4"] * 500))
+
+    restored = pickle.loads(pickle.dumps(position))
+
+    assert restored == position
+    assert restored.ply == 2000
+    assert restored.engine_position.earlier_occurrences == 500

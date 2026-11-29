@@ -70,6 +70,12 @@ class Position:
         next(earlier)
         return sum(1 for position in earlier if position.board_key == key)
 
+    def __reduce__(self) -> tuple[object, tuple[tuple[tuple[Board, Side, int], ...]]]:
+        """경로를 걸어서 pickle 한다. dataclass 의 기본은 `previous` 를 재귀로 따라가 긴 경로에서
+        재귀 한도를 넘는다."""
+        nodes = tuple((position.board, position.side, position.ply) for position in self.path())
+        return (_rebuilt, (nodes,))
+
     def rotated(self) -> Position:
         """판을 180° 돌리고 색을 바꾼 국면 (`engine.geometry.rotate_board`).
 
@@ -88,3 +94,12 @@ class Position:
             ply=self.ply,
             previous=previous,
         )
+
+
+def _rebuilt(nodes: tuple[tuple[Board, Side, int], ...]) -> Position:
+    """`Position.__reduce__` 가 새것부터 늘어놓은 경로를 다시 잇는다."""
+    previous: Position | None = None
+    for board, side, ply in reversed(nodes):
+        previous = Position(board=board, side=side, ply=ply, previous=previous)
+    assert previous is not None, "경로에는 적어도 자기 자신이 있다"
+    return previous

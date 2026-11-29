@@ -35,6 +35,11 @@ alpha 를 1.08 에서 1.09 로 고쳤다. 위의 기록과 그때까지의 성�
 10만·미니 5만 판), CUDA 에서는 평가를 기록해 재생한다(`cuda_graph`). 방식은 같고,
 부동소수점 끝자리의
 차이로 드물게 수가 달라질 수 있다.
+
+2026-11-29, 군의의 자가 대국을 작업자 프로세스에 나눠 둔다 (`self_play_workers`, 나노 8·미니 4,
+`docs/speedup.md`). 대국마다의 시드와 시작 국면은 그대로이고, 작업자마다 묶는 크기와 답 기억이
+따로라 GPU 에서 부동소수점 끝자리부터 갈릴 수 있다. 평가는 CUDA 그대로다 — CPU 는 어느 작업자
+수에서도 느렸다.
 """
 
 from ai.mcts import RootNoise
@@ -148,6 +153,8 @@ NANO_GUNGI_TRAINING = TrainingConfig(
     parallel_games=64,
     evaluation_cache=100_000,
     cuda_graph=True,
+    # 1·2·4·8·12 에서 8 이 가장 빨랐다 (5.42 → 1.59초/세대).
+    self_play_workers=8,
 )
 
 # 미니 군의. **처음 값이고 학습해 본 적이 없다** (5단계에서 다시 본다). 구조와 학습 양은 나노 군의의
@@ -170,5 +177,8 @@ MINI_GUNGI_TRAINING = TrainingConfig(
     parallel_games=64,
     evaluation_cache=50_000,
     cuda_graph=True,
+    # 학습하지 않은 신경망으로 4 에서 더 빨라지지 않았다 (17.8 → 13.9초/세대). 200수까지 가는
+    # 대국 한 판이 세대 시간의 바닥이다. 학습한 신경망의 대국 길이로 5단계에서 다시 잰다.
+    self_play_workers=4,
 )
 MINI_GUNGI_EVALUATION_SIMULATIONS = 100

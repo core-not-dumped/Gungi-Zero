@@ -20,6 +20,7 @@ from games.mini_gungi import Gungi, PieceType, Placement
 from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import TicTacToe
 from scripts.shared.hyperparameters import NANO_GUNGI_SELF_PLAY, TICTACTOE_SELF_PLAY
+from tests.stub_networks import PerBoardModule
 
 # 한 수 만에 수 제한 무승부로 끝나는 나노. 학습 샘플이 모두 초기 국면이고 가치 타깃이 0 이다.
 ONE_MOVE_NANO = Gungi(replace(NANO_GUNGI, move_limit=1))
@@ -266,6 +267,7 @@ def test_an_existing_checkpoint_is_not_overwritten(tmp_path: Path) -> None:
         "batch_size",
         "checkpoint_every",
         "parallel_games",
+        "self_play_workers",
     ],
 )
 def test_a_config_that_would_do_nothing_is_rejected(field: str) -> None:
@@ -361,3 +363,32 @@ def test_the_share_of_remembered_evaluations_is_logged_only_with_a_cache(
 def test_a_negative_cache_is_rejected() -> None:
     with pytest.raises(ValueError):
         replace(small_config(), evaluation_cache=-1)
+
+
+def test_the_number_of_workers_does_not_change_the_generations(tmp_path: Path) -> None:
+    game = Gungi(NANO_GUNGI)
+    later = game.apply_move(game.initial_position(), game.parse_move("b1-b2"))
+    config = small_config(NANO_GUNGI_SELF_PLAY, episodes_per_generation=5, parallel_games=2)
+    trained = {}
+    for workers in (1, 2):
+        network = PerBoardModule(game.action_space_size)
+        logger = MemoryLogger()
+        train(
+            game,
+            network,
+            replace(config, self_play_workers=workers),
+            generations=2,
+            logger=logger,
+            end_reason=lambda position: "end",
+            checkpoint_dir=tmp_path / str(workers),
+            seed=0,
+            start_position=lambda rng: later if rng.random() < 0.5 else game.initial_position(),
+        )
+        trained[workers] = logger.records
+
+    for name in ("generation-0001.pt", "generation-0002.pt"):
+        assert same(load(tmp_path / "1" / name), load(tmp_path / "2" / name))
+    assert not same(
+        load(tmp_path / "1" / "generation-0001.pt"), load(tmp_path / "1" / "generation-0002.pt")
+    )
+    assert trained[1] == trained[2]

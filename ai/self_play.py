@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Generic
 
@@ -88,7 +88,7 @@ def play_self_play_episodes(
     game: Game[PositionT, MoveT],
     network: Network,
     config: SelfPlayConfig,
-    games: Sequence[tuple[int, PositionT | None]],
+    games: Iterable[tuple[int, PositionT | None]],
     *,
     parallel: int,
     device: torch.device | str = "cpu",
@@ -99,7 +99,7 @@ def play_self_play_episodes(
 
     대국마다는 `play_self_play_episode` 와 같다. 판을 따로따로 평가하는 신경망이면 `parallel` 에
     상관없이 같은 결과다. 실제 신경망은 묶는 크기에 따라 부동소수점 끝자리가 달라질 수 있다.
-    `cache` 를 주면 같은 판의 평가를 되풀이하지 않는다.
+    `cache` 를 주면 같은 판의 평가를 되풀이하지 않는다. `games` 는 자리가 빌 때마다 하나씩 꺼낸다.
     """
     return run_batched(
         (
