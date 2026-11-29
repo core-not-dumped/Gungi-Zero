@@ -12,6 +12,7 @@ from engine.position import Board, Position, Tower
 from engine.variant import VariantConfig
 
 # 엔진 하나가 판만 보는 답을 기억하는 판 + 차례의 상한. 넘으면 모두 잊고 다시 모은다.
+# 해시가 겹친 판은 한 칸에 함께 들어 칸 수로 센다.
 REMEMBERED_BOARDS = 100_000
 
 
@@ -53,6 +54,9 @@ def blocks_path(mover_tier: int, occupant: Tower) -> bool:
     return bool(occupant)
 
 
+# 판만 보는 답: 끝났으면 결과와 빈 합법수, 아니면 `None` 과 말의 이동.
+BoardAnswer = tuple[Result | None, tuple[Move, ...]]
+
 # 한 방향의 길: 가까운 칸부터 (도착 칸, 이동·잡기의 수, 쌓기의 수).
 Path = tuple[tuple[int, Move, Move], ...]
 
@@ -60,8 +64,9 @@ Path = tuple[tuple[int, Move, Move], ...]
 @dataclass(frozen=True, slots=True)
 class RuleEngine:
     config: VariantConfig
-    # 판 + 차례 → 판만 보는 답. 같은 판을 되풀이해 묻는 일이 많다.
-    _boards: dict[tuple[Board, Side], tuple[Result | None, tuple[Move, ...]]] = field(
+    # 판 + 차례의 해시 → 그 해시의 (판, 차례, 판만 보는 답)들. 같은 판을 되풀이해 묻는 일이
+    # 많다. 국면이 들고 있는 해시로 찾아 판 tuple 을 다시 해시하지 않고, 같음은 판으로 확인한다.
+    _boards: dict[int, list[tuple[Board, Side, BoardAnswer]]] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
     # (말, 단, 칸) → 그 말이 빈 판에서 뻗는 길들. 처음 쓸 때 만든다.
@@ -109,20 +114,27 @@ class RuleEngine:
             return Result(None, EndReason.MOVE_LIMIT), ()
         return None, moves
 
-    def _evaluate_board(self, position: Position) -> tuple[Result | None, tuple[Move, ...]]:
+    def _evaluate_board(self, position: Position) -> BoardAnswer:
         """`_evaluate` 에서 판 + 차례만 보는 부분. 끝나지 않았으면 말의 이동도 함께 낸다.
 
         답은 판과 차례만으로 정해져 기억해 둔다. 경로에 달린 반복과 수 제한은 기억하지 않는다.
         """
-        key = (position.board, position.side)
-        answer = self._boards.get(key)
-        if answer is None:
-            if len(self._boards) >= REMEMBERED_BOARDS:
-                self._boards.clear()
-            answer = self._boards[key] = self._judge_board(position)
+        board, side = position.board, position.side
+        same_hash = self._boards.get(position.board_key_hash)
+        if same_hash is not None:
+            for known_board, known_side, answer in same_hash:
+                if known_side is side and known_board == board:
+                    return answer
+        if same_hash is None and len(self._boards) >= REMEMBERED_BOARDS:
+            self._boards.clear()
+        answer = self._judge_board(position)
+        if same_hash is None:
+            self._boards[position.board_key_hash] = [(board, side, answer)]
+        else:
+            same_hash.append((board, side, answer))
         return answer
 
-    def _judge_board(self, position: Position) -> tuple[Result | None, tuple[Move, ...]]:
+    def _judge_board(self, position: Position) -> BoardAnswer:
         alive = {
             piece.owner
             for tower in position.board

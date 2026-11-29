@@ -64,3 +64,17 @@ def test_two_variants_do_not_share_what_they_remember() -> None:
 
     assert mini.legal_moves(mini.initial_position()) != nano.legal_moves(nano.initial_position())
     assert RuleEngine(NANO_GUNGI) == nano
+
+
+def test_boards_whose_hashes_collide_keep_their_own_answers() -> None:
+    rules = RuleEngine(NANO_GUNGI)
+    first = rules.initial_position()
+    second = rules.apply_move(first, rules.legal_moves(first)[0])
+    expected = (rules.legal_moves(first), rules.legal_moves(second))
+    # 해시가 우연히 같은 두 판을 흉내 낸다. 판으로 같음을 확인하므로 답이 섞이지 않는다.
+    rules = RuleEngine(NANO_GUNGI)
+    object.__setattr__(second, "board_key_hash", first.board_key_hash)
+
+    assert (rules.legal_moves(first), rules.legal_moves(second)) == expected
+    rules = RuleEngine(NANO_GUNGI)
+    assert (rules.legal_moves(second), rules.legal_moves(first)) == expected[::-1]
