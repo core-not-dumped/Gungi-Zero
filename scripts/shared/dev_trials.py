@@ -22,6 +22,8 @@ DEV_CACHE = Path("solutions/nano-gungi-dev-trials.pickle")
 
 
 DEV_TRIAL_SEED = 1
+# 연습용 판의 지문(`scripts.shared.trials.fingerprint`). 4단계의 비교(ADR-0009)는 이 판에서 잰다.
+DEV_TRIAL_FINGERPRINT = "d4720e6c17e77d1edd078b2f7ff2b5089b0941c9a287fac37016a0811f2a5d08"
 
 
 def dev_trials(solution: Solution[Any, Any]) -> tuple[Trial[Any], ...]:

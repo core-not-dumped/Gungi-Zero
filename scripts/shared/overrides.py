@@ -1,4 +1,5 @@
-"""학습 설정의 값을 이름으로 덮어쓴다. 튜닝 실험이 설정 파일을 고치지 않고 값을 바꾼다."""
+"""학습 설정의 값을 이름으로 덮어쓴다. 튜닝 실험과 탐색 방식 비교가 설정 파일을 고치지 않고 값을
+바꾼다."""
 
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ from typing import Any
 from ai.resnet import ResNetConfig
 from ai.self_play import SelfPlayConfig
 from ai.training import TrainingConfig
-from scripts.shared.setups import GameSetup
+from scripts.shared.setups import GameSetup, with_method
 
 _INTEGERS = (
     "episodes_per_generation",
@@ -36,16 +37,24 @@ _REALS = (
 OVERRIDABLE: dict[str, type] = {
     **{name: int for name in _INTEGERS},
     **{name: float for name in _REALS},
+    # 자가 대국의 탐색 방식 (`scripts.shared.setups.with_method`). 다른 값보다 먼저 바꾼다.
+    "method": str,
 }
 # 덮어쓰는 이름과 설정의 필드 이름이 다른 것.
 _NOISE = {"dirichlet_alpha": "alpha", "dirichlet_epsilon": "epsilon"}
 
 
-def apply_overrides(setup: GameSetup, overrides: Mapping[str, float]) -> GameSetup:
-    """`setup` 에서 `overrides` 의 값만 바꾼 설정. 모르는 이름은 `ValueError` 다."""
+def apply_overrides(setup: GameSetup, overrides: Mapping[str, Any]) -> GameSetup:
+    """`setup` 에서 `overrides` 의 값만 바꾼 설정. 모르는 이름이나 탐색 방식은 `ValueError` 다.
+
+    `method` 는 탐색 방식만 바꾸고(`with_method`), 나머지 값은 바꾼 설정 위에 덮어쓴다. Gumbel 에
+    루트 노이즈나 temperature 수를 주면 `ValueError` 다.
+    """
     unknown = sorted(set(overrides) - set(OVERRIDABLE))
     if unknown:
         raise ValueError(f"덮어쓸 수 없는 이름이다: {unknown}")
+    if "method" in overrides:
+        setup = with_method(setup, overrides["method"])
 
     def chosen(config: type) -> dict[str, Any]:
         names = {field.name for field in fields(config)}

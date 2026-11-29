@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -47,3 +48,22 @@ class TeeLogger:
     def log(self, metrics: Mapping[str, float], step: int) -> None:
         for logger in self._loggers:
             logger.log(metrics, step)
+
+
+class TimingLogger:
+    """세대 기록마다 앞 기록(처음에는 만든 때)부터 걸린 초를 `time/generation_seconds` 로 더해
+    넘기고 `seconds` 에 모은다. 첫 세대에는 작업자 프로세스를 띄우는 시간이 들어간다."""
+
+    def __init__(self, inner: Logger) -> None:
+        self._inner = inner
+        self.seconds: list[float] = []
+        self._last = time.perf_counter()
+
+    def config(self, values: Mapping[str, Any]) -> None:
+        self._inner.config(values)
+
+    def log(self, metrics: Mapping[str, float], step: int) -> None:
+        now = time.perf_counter()
+        self.seconds.append(now - self._last)
+        self._last = now
+        self._inner.log({**metrics, "time/generation_seconds": self.seconds[-1]}, step)

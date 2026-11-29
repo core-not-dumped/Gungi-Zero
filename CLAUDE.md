@@ -38,6 +38,7 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 - 탐색 방식은 PUCT(`ai/mcts.py`)와 Gumbel(`ai/gumbel.py`, mctx `gumbel_muzero_policy` 와 같은 계산)이다. 자가 대국은 `SelfPlayConfig.gumbel` 이 있으면 Gumbel 이고, 루트 노이즈·`exploration_moves` 와 함께 쓰면 만들 때 `ValueError` 다. `scripts.shared.setups.with_method` 가 게임 설정을 Gumbel 로 바꾼다. 게임마다의 하이퍼파라미터는 모두 PUCT 이고, Gumbel 고유 값(`GUMBEL`, 평가용 `EVALUATION_GUMBEL` 은 노이즈 0)은 `scripts/shared/hyperparameters.py` 한 곳에 있다.
 - 평가 쪽은 `--method`(기본 `puct`)로 고른다: `scripts.grade`, `scripts.verify_tictactoe`, `scripts.benchmark`(여럿이면 차례로 잰다). `scripts.shared.players` 의 AI 도 `method` 를 받는다. 대국 화면·난이도·묘수풀이는 PUCT 그대로다.
 - `uv run python -m scripts.verify_tictactoe --method gumbel` — Gumbel, 탐색 50 으로 처음부터 학습해 PUCT 와 같은 기준(선수·후수 각 100판 무패)으로 잰다. 2026-11-29 에 통과했다(학습 시드 0, 가치 일치율 0.89). 초기 국면에서만 시작하면 temperature 가 없어 드문 국면을 겪지 못해 시드 0·1 이 후수에서 졌고(일치율 약 0.28), 자가 대국의 75% 를 도달 가능한 국면에서 시작해 시드 0~2 가 무패였다 (`TICTACTOE_GUMBEL_INITIAL_START_FRACTION`, 하이퍼파라미터의 바꾼 기록).
+- `uv run python -m scripts.compare_methods --device cuda` — 나노에서 (방식, 탐색 횟수 4·8·16·32·100, 시드 0~2) 30개 실행을 t056 으로 100세대씩 학습하고 연습용 판에서 주 점수(PUCT 50, 100세대)와 보조 점수(각자의 방식·학습 탐색 횟수, 20세대마다)를 채점해 `checkpoints/compare-methods/records.jsonl` 에 한 줄씩 남긴다. 끝난 실행은 건너뛰고, `--methods`·`--simulations`·`--seeds` 로 일부만 고른다. 연습용 판 지문이 ADR-0009 의 값이 아니면 학습 전에 멈춘다. `--decide` 는 기록만 읽어 ADR-0009 의 선택 규칙을 실행하고 고른 방식과 조항을 찍는다(30개가 다 있어야 한다). 시험 판은 규칙을 실행한 뒤에 채점한다.
 - 같은 탐색 횟수(100)에서 Gumbel 의 자가 대국은 나노 2.8배·미니 1.5배 걸린다 (`docs/speedup.md` 의 4단계 절).
 
 ### 틱택토 검증 (2단계, 2026-11-27 통과)
