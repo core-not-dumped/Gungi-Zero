@@ -10,7 +10,7 @@ uv run python -m scripts.train --game mini-gungi --generations 800 --device cuda
 시작 판도 함께 섞는다(ADR-0010).
 
 `--wandb` 가 `disabled`(기본)면 메모리 로거이고, 끝나면 설정 한 줄과 세대마다 한 줄을 JSON 으로
-찍는다. 그 밖에는 세대마다 바로 찍고 wandb 에도 적는다.
+찍는다. 그 밖에는 세대마다 걸린 초와 함께 바로 찍고 wandb 에도 적는다.
 
 `--resume` 은 끊긴 학습을 `--checkpoint-dir` 의 마지막 저장 세대부터 `--generations` 세대까지
 잇는다. 세대 번호와 wandb step 이 이어지고(같은 run 을 이어 쓰고, 안 되면 새 run 에 같은 step
@@ -26,7 +26,13 @@ from pathlib import Path
 
 from ai.logger import Logger, MemoryLogger
 from ai.training import ResumeError
-from scripts.shared.loggers import PrintingLogger, TeeLogger, WandbLogger, start_training_wandb
+from scripts.shared.loggers import (
+    PrintingLogger,
+    TeeLogger,
+    TimingLogger,
+    WandbLogger,
+    start_training_wandb,
+)
 from scripts.shared.setups import SEARCH_METHODS, SETUPS, with_method
 from scripts.shared.training import (
     CHECKPOINT_ROOT,
@@ -68,7 +74,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.wandb != "disabled":
             resume_from = directory if args.resume else None
             wandb_run = start_training_wandb(args.wandb, "train", resume_from=resume_from)
-            logger = TeeLogger(PrintingLogger(), WandbLogger(wandb_run))
+            # 세대마다 걸린 초(`time/generation_seconds`)도 적는다.
+            logger = TimingLogger(TeeLogger(PrintingLogger(), WandbLogger(wandb_run)))
         run(
             with_method(SETUPS[args.game], args.method),
             logger=logger,
