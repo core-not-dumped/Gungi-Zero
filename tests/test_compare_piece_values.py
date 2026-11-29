@@ -53,3 +53,20 @@ def test_every_pair_plays_both_seats_and_the_points_add_up(
 def test_a_single_candidate_is_refused() -> None:
     with pytest.raises(SystemExit):
         compare_piece_values.main(["--candidates", "1-3-5"])
+
+
+def test_two_tables_that_play_alike_split_the_points(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """같은 값의 두 후보는 같은 수를 둔다. 목록의 순서가 승점을 주면 안 된다."""
+    same = PIECE_VALUE_CANDIDATES["1-3-5"]
+    monkeypatch.setattr(compare_piece_values, "openings_for", few_openings)
+    monkeypatch.setitem(compare_piece_values.PIECE_VALUE_CANDIDATES, "1-2-3", same)
+
+    arguments = ["--depths", "1", "--openings", "10", "--candidates", "1-3-5", "1-2-3"]
+    assert compare_piece_values.main(arguments) == 0
+
+    [match, summary] = (json.loads(line) for line in capsys.readouterr().out.splitlines())
+    # 시작 판마다 같은 판을 자리만 바꿔 두므로 승과 패가 같다.
+    assert match["wins"] == match["losses"]
+    assert summary["points"]["1-3-5"] == summary["points"]["1-2-3"]

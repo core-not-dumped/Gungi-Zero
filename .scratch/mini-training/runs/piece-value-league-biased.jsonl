@@ -1,0 +1,21 @@
+{"depth": 1, "player": "1-3-5", "opponent": "1-2-3", "wins": 55, "draws": 0, "losses": 45}
+{"depth": 1, "player": "1-3-5", "opponent": "1-2-4", "wins": 55, "draws": 0, "losses": 45}
+{"depth": 1, "player": "1-3-5", "opponent": "1-3-6", "wins": 55, "draws": 0, "losses": 45}
+{"depth": 1, "player": "1-3-5", "opponent": "1-4-7", "wins": 55, "draws": 0, "losses": 45}
+{"depth": 1, "player": "1-2-3", "opponent": "1-2-4", "wins": 55, "draws": 0, "losses": 45}
+{"depth": 1, "player": "1-2-3", "opponent": "1-3-6", "wins": 55, "draws": 0, "losses": 45}
+{"depth": 1, "player": "1-2-3", "opponent": "1-4-7", "wins": 55, "draws": 0, "losses": 45}
+{"depth": 1, "player": "1-2-4", "opponent": "1-3-6", "wins": 55, "draws": 0, "losses": 45}
+{"depth": 1, "player": "1-2-4", "opponent": "1-4-7", "wins": 55, "draws": 0, "losses": 45}
+{"depth": 1, "player": "1-3-6", "opponent": "1-4-7", "wins": 55, "draws": 0, "losses": 45}
+{"depth": 2, "player": "1-3-5", "opponent": "1-2-3", "wins": 38, "draws": 27, "losses": 35}
+{"depth": 2, "player": "1-3-5", "opponent": "1-2-4", "wins": 33, "draws": 33, "losses": 34}
+{"depth": 2, "player": "1-3-5", "opponent": "1-3-6", "wins": 33, "draws": 31, "losses": 36}
+{"depth": 2, "player": "1-3-5", "opponent": "1-4-7", "wins": 34, "draws": 30, "losses": 36}
+{"depth": 2, "player": "1-2-3", "opponent": "1-2-4", "wins": 35, "draws": 31, "losses": 34}
+{"depth": 2, "player": "1-2-3", "opponent": "1-3-6", "wins": 34, "draws": 30, "losses": 36}
+{"depth": 2, "player": "1-2-3", "opponent": "1-4-7", "wins": 35, "draws": 29, "losses": 36}
+{"depth": 2, "player": "1-2-4", "opponent": "1-3-6", "wins": 33, "draws": 31, "losses": 36}
+{"depth": 2, "player": "1-2-4", "opponent": "1-4-7", "wins": 34, "draws": 30, "losses": 36}
+{"depth": 2, "player": "1-3-6", "opponent": "1-4-7", "wins": 34, "draws": 30, "losses": 36}
+{"openings": {"set": "practice", "count": 50, "fingerprint": "93d2d7e095dc638365d603def88d687c8539b9207db4029bdf6c1746785bd371"}, "depths": [1, 2], "points": {"1-3-5": 418.5, "1-2-3": 407.5, "1-2-4": 397.5, "1-3-6": 393.0, "1-4-7": 383.5}, "chosen": "1-3-5"}

@@ -45,8 +45,10 @@ def play_match(depth: int, first: str, second: str, number: int, opening: Any) -
 
     def player(name: str) -> Any:
         values = PIECE_VALUE_CANDIDATES[name]
-        # 대국의 순번이 시드다. 시작 판마다 순번이 겹치지 않게 한다.
-        return lambda index: gungi_search_ai(game, depth, 2 * number + index, values)
+        # 시작 판의 순번이 시드다. 선후를 바꾼 두 판이 같은 시드라, 똑같이 두는 두 후보는 승점을
+        # 반씩 나눈다. 판마다 시드를 다르게 주면 먼저 적힌 후보가 늘 같은 자리·시드 조합을 받아
+        # 깊이 1 에서 모든 대진이 55:45 가 됐다 (2026-11-30, 첫 리그).
+        return lambda index: gungi_search_ai(game, depth, number, values)
 
     return play_pair(game, (first, player(first)), (second, player(second)), [opening])
 
