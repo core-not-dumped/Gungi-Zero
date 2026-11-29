@@ -174,4 +174,4 @@ uv run python -m scripts.benchmark [--game nano-gungi] [--workers 1 2 4] [--self
 | 미니 | Gumbel | 11% | 19% | 9% | 34% | 2% | 24% |
 
 - "MCTS 트리" 는 `ai/mcts.py`·`ai/gumbel.py` 다. Gumbel 의 나노 트리 37% 와 그 밖 35%(대부분 numpy)는 노드마다 자식 전체의 completed Q·정규화·softmax 를 작은 배열로 계산하는 비용이다.
-- 4단계는 두는 수를 바꾸지 않는 속도 개선을 하지 않는다. 비교 실험(`issues/02`·`03`)의 나노 실행 30개 가운데 탐색 100 의 Gumbel 은 세대마다 약 3초 더 걸린다 **[추정, 위 측정에서]**.
+- 4단계는 두는 수를 바꾸지 않는 속도 개선을 하지 않는다. 비교 실험(`issues/02`·`03`)의 나노 실행 30개 가운데 탐색 100 의 Gumbel 은 세대마다 약 3초 더 걸린다 **[추정, 위 측정에서]**. 실측(Gumbel 로 학습, 자가 대국 + 학습)은 약 3.6~5.1초 더 걸렸다(PUCT 2.40초, Gumbel 시드 0·1 5.96초, 3시드 7.49초; `docs/gumbel-comparison-report.md`).
