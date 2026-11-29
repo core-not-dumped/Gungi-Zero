@@ -19,6 +19,13 @@ min-max 로 [0, 1] 에 맞춰 `(c_visit + 최대 방문 수) x c_scale` 를 곱�
 
 Q 는 둔 쪽 시점의 `[-1, 1]` 가치다. 동점은 합법수 순서에서 앞선 수다. 트리와 `canonical` 을 다루는
 방식은 `ai.mcts` 와 같다.
+
+선택 계산은 자식 몇 개짜리 리스트를 순수 Python 으로 돈다. 노드를 지날 때마다 하는 계산이라 numpy 의
+호출 비용이 계산보다 컸다 (`docs/speedup.md` 의 "4단계 뒤" 절). 결과는 numpy 배열로 계산하던
+구현과 비트까지 같다. 신경망의 출력이 유한할 때이고, NaN 은 `max` 와 `np.maximum` 이 다르게
+다룬다. `tests/test_gumbel_cost.py` 가 그 구현을 기준으로 남겨 비교한다 (ADR-0008). 그래서 합은
+numpy 의 순서로 더하고(`numpy_sum`), `exp` 는 numpy 로 한다 — CPU 에 따라 `math.exp` 와 끝자리가
+다를 수 있다 [추정, 이 컴퓨터(AVX-512 없음)에서는 같았다].
 """
 
 from __future__ import annotations
@@ -29,7 +36,6 @@ from dataclasses import dataclass
 from typing import Generic
 
 import numpy as np
-import numpy.typing as npt
 import torch
 
 from ai.batched import Steps, run_alone
@@ -42,6 +48,11 @@ from games.base import Game, MoveT, PositionT
 _LOW_LOGIT = -1e9
 # mctx `_rescale_qvalues` 의 분모 하한.
 _RESCALE_EPSILON = 1e-8
+# mixed value 의 가중치(사전 확률)의 바닥. 사전 확률 0 인 수도 NaN 이 나지 않게 한다.
+_TINY = float(np.finfo(np.float64).tiny)
+# numpy 의 pairwise 합이 한 덩어리로 더하는 크기 (`PW_BLOCKSIZE`)와 그 안의 누적기 수.
+_PAIRWISE_BLOCK = 128
+_PAIRWISE_LANES = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,12 +101,16 @@ def considered_visits(considered: int, simulations: int) -> tuple[int, ...]:
 
 
 class _Node(Generic[PositionT, MoveT]):
-    """트리의 한 국면. 처음 방문할 때 만들고 평가한다. 자식의 방문 수와 가치 합을 들고 있다."""
+    """트리의 한 국면. 처음 방문할 때 만들고 평가한다. 자식의 방문 수와 가치 합을 들고 있다.
+
+    자식마다의 값은 합법수 순서의 리스트다.
+    """
 
     __slots__ = (
         "child_value_sums",
         "child_visits",
         "children",
+        "floored_priors",
         "logits",
         "moves",
         "position",
@@ -110,14 +125,17 @@ class _Node(Generic[PositionT, MoveT]):
         self.terminal_value: float | None = None
         self.moves: tuple[MoveT, ...] = ()
         # 합법수의 로짓에서 가장 큰 것을 뺀 값과 그 softmax.
-        self.logits: npt.NDArray[np.float64] = np.zeros(0)
-        self.priors: npt.NDArray[np.float64] = np.zeros(0)
+        self.logits: list[float] = []
+        self.priors: list[float] = []
+        # mixed value 의 가중치: 바닥(`_TINY`)을 깐 사전 확률. Gumbel 은 펼친 뒤 사전 확률을 바꾸지
+        # 않으므로(루트 노이즈가 없다, `SelfPlayConfig`) 펼칠 때 한 번 구한다.
+        self.floored_priors: list[float] = []
         # 신경망이 매긴 이 국면의 가치. 둘 차례인 쪽 시점이다.
         self.raw_value = 0.0
         self.children: list[_Node[PositionT, MoveT] | None] = []
-        self.child_visits: npt.NDArray[np.int64] = np.zeros(0, dtype=np.int64)
+        self.child_visits: list[int] = []
         # 자식 국면으로 가는 수를 **둔 쪽**(이 국면에서 둘 차례인 쪽) 시점의 가치 합.
-        self.child_value_sums: npt.NDArray[np.float64] = np.zeros(0)
+        self.child_value_sums: list[float] = []
 
 
 class GumbelSearch(Generic[PositionT, MoveT]):
@@ -163,20 +181,22 @@ class GumbelSearch(Generic[PositionT, MoveT]):
         gumbel = (
             scale * self._rng.gumbel(size=len(root.moves)) if scale else np.zeros(len(root.moves))
         )
+        # 루트에서 고를 때의 `g + logits`. 탐색 중에 바뀌지 않는다.
+        noisy_logits: list[float] = (gumbel + np.asarray(root.logits)).tolist()
         schedule = considered_visits(
             min(self._config.considered, len(root.moves)), self._simulations
         )
         for considered in schedule:
-            yield from self._simulate(root, gumbel, considered)
-        return self._result(root, gumbel)
+            yield from self._simulate(root, noisy_logits, considered)
+        return self._result(root, noisy_logits)
 
     def _simulate(
-        self, root: _Node[PositionT, MoveT], gumbel: npt.NDArray[np.float64], considered: int
+        self, root: _Node[PositionT, MoveT], noisy_logits: list[float], considered: int
     ) -> Steps[None]:
         """루트에서 내려가 새 국면 하나(또는 끝난 국면)에 닿고 그 가치를 거슬러 올린다."""
         path: list[tuple[_Node[PositionT, MoveT], int]] = []
         node = root
-        index = self._select_root(root, gumbel, considered)
+        index = _best_considered(root, noisy_logits, self._sigma(root), considered)
         while True:
             path.append((node, index))
             child = node.children[index]
@@ -210,74 +230,141 @@ class GumbelSearch(Generic[PositionT, MoveT]):
         node.moves = game.legal_moves(node.position)
         count = len(node.moves)
         node.children = [None] * count
-        node.child_visits = np.zeros(count, dtype=np.int64)
-        node.child_value_sums = np.zeros(count)
+        node.child_visits = [0] * count
+        node.child_value_sums = [0.0] * count
         logits, value = yield game.encode(node.position)
         indices = canonical_action_indices(game, node.position, node.moves)
         legal = logits[indices].astype(np.float64)
-        node.logits = legal - legal.max()
-        weights = np.exp(node.logits)
-        node.priors = weights / weights.sum()
+        shifted = legal - legal.max()
+        weights = np.exp(shifted)
+        priors = weights / weights.sum()
+        node.logits = shifted.tolist()
+        node.priors = priors.tolist()
+        node.floored_priors = np.maximum(_TINY, priors).tolist()
         node.raw_value = value
         return value
 
-    def _sigma(self, node: _Node[PositionT, MoveT]) -> npt.NDArray[np.float64]:
+    def _sigma(self, node: _Node[PositionT, MoveT]) -> list[float]:
         """sigma(completed Q). mctx `qtransform_completed_by_mix_value` 의 기본값과 같다."""
         visits = node.child_visits
-        visited = visits > 0
-        total = int(visits.sum())
-        safe = np.where(visited, visits, 1)
-        q = node.child_value_sums / safe
-        # mixed value. 사전 확률 0 인 수도 NaN 이 나지 않게 아주 작은 값을 바닥으로 둔다.
-        priors = np.maximum(np.finfo(np.float64).tiny, node.priors)
-        visited_priors = float(priors[visited].sum())
-        weighted = float((priors[visited] * q[visited]).sum() / visited_priors) if total else 0.0
+        sums = node.child_value_sums
+        total = sum(visits)
+        weighted = 0.0
+        if total:
+            visited_priors = []
+            weighted_q = []
+            for prior, count, value_sum in zip(node.floored_priors, visits, sums, strict=True):
+                if count:
+                    visited_priors.append(prior)
+                    weighted_q.append(prior * (value_sum / count))
+            weighted = numpy_sum(weighted_q) / numpy_sum(visited_priors)
         mixed = (node.raw_value + total * weighted) / (1 + total)
-        completed = np.where(visited, q, mixed)
-        low, high = float(completed.min()), float(completed.max())
+        completed = [
+            value_sum / count if count else mixed
+            for count, value_sum in zip(visits, sums, strict=True)
+        ]
+        low, high = min(completed), max(completed)
         if len(node.moves) < self._actions:
             # 합법수가 아닌 행동은 방문하지 않은 수라 mixed value 를 받는다.
             low, high = min(low, mixed), max(high, mixed)
-        normalized = (completed - low) / max(high - low, _RESCALE_EPSILON)
-        return (self._config.c_visit + float(visits.max())) * self._config.c_scale * normalized
-
-    def _select_root(
-        self, root: _Node[PositionT, MoveT], gumbel: npt.NDArray[np.float64], considered: int
-    ) -> int:
-        """방문 수가 `considered` 인 수 가운데 `g + logits + sigma` 가 가장 큰 수의 번호."""
-        return _best_considered(root, gumbel, self._sigma(root), considered)
+        spread = max(high - low, _RESCALE_EPSILON)
+        scale = (self._config.c_visit + float(max(visits))) * self._config.c_scale
+        return [scale * ((value - low) / spread) for value in completed]
 
     def _select_interior(self, node: _Node[PositionT, MoveT]) -> int:
         """개선된 정책에서 방문 비율을 뺀 값이 가장 큰 수의 번호."""
-        improved = _softmax(node.logits + self._sigma(node))
         visits = node.child_visits
-        return int(np.argmax(improved - visits / (1 + visits.sum())))
+        total = sum(visits)
+        if not total:
+            # 방문한 수가 없으면 completed Q 가 모두 mixed value 라 sigma 가 0 이고, 개선된 정책은
+            # 사전 확률 그대로다. 같은 `exp` 와 같은 합을 거쳐 비트까지 같다.
+            return _argmax(node.priors)
+        improved = _softmax(node.logits, self._sigma(node))
+        denominator = 1 + total
+        return _argmax(
+            [share - count / denominator for share, count in zip(improved, visits, strict=True)]
+        )
 
     def _result(
-        self, root: _Node[PositionT, MoveT], gumbel: npt.NDArray[np.float64]
+        self, root: _Node[PositionT, MoveT], noisy_logits: list[float]
     ) -> SearchResult[MoveT]:
         sigma = self._sigma(root)
-        chosen = _best_considered(root, gumbel, sigma, int(root.child_visits.max()))
+        chosen = _best_considered(root, noisy_logits, sigma, max(root.child_visits))
         policy = np.zeros(self._game.action_space_size, dtype=np.float32)
         indices = canonical_action_indices(self._game, root.position, root.moves)
-        policy[indices] = _softmax(root.logits + sigma)
-        visits = tuple(int(count) for count in root.child_visits)
-        return SearchResult(root.moves, visits, policy, chosen=root.moves[chosen])
+        policy[indices] = _softmax(root.logits, sigma)
+        return SearchResult(root.moves, tuple(root.child_visits), policy, chosen=root.moves[chosen])
 
 
 def _best_considered(
     root: _Node[PositionT, MoveT],
-    gumbel: npt.NDArray[np.float64],
-    sigma: npt.NDArray[np.float64],
+    noisy_logits: list[float],
+    sigma: list[float],
     considered: int,
 ) -> int:
     """mctx `score_considered` 의 argmax. 방문 수가 `considered` 가 아닌 수는 빠진다."""
-    score = np.maximum(_LOW_LOGIT, gumbel + root.logits + sigma)
-    score = np.where(root.child_visits == considered, score, -np.inf)
-    return int(np.argmax(score))
+    best, best_score = 0, -math.inf
+    for index, (noisy, bonus, count) in enumerate(
+        zip(noisy_logits, sigma, root.child_visits, strict=True)
+    ):
+        if count != considered:
+            continue
+        score = max(_LOW_LOGIT, noisy + bonus)
+        if score > best_score:
+            best, best_score = index, score
+    return best
 
 
-def _softmax(logits: Sequence[float] | npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-    values = np.asarray(logits, dtype=np.float64)
-    weights = np.exp(values - values.max())
-    return weights / weights.sum()
+def _softmax(logits: Sequence[float], sigma: Sequence[float]) -> list[float]:
+    """`softmax(logits + sigma)`. 지수는 numpy 로, 합은 numpy 의 순서로 한다."""
+    values = [logit + bonus for logit, bonus in zip(logits, sigma, strict=True)]
+    top = max(values)
+    weights: list[float] = np.exp([value - top for value in values]).tolist()
+    total = numpy_sum(weights)
+    return [weight / total for weight in weights]
+
+
+def _argmax(values: Sequence[float]) -> int:
+    """가장 큰 값의 번호. 같으면 앞선 번호다 (`np.argmax` 와 같다)."""
+    best, best_value = 0, values[0]
+    for index in range(1, len(values)):
+        if values[index] > best_value:
+            best, best_value = index, values[index]
+    return best
+
+
+def numpy_sum(values: Sequence[float]) -> float:
+    """`float(np.asarray(values).sum())` 와 비트까지 같은 합. numpy 가 더하는 순서를 그대로 따른다.
+
+    numpy 2.4 의 순서다. numpy 를 올리면 `tests/test_gumbel_cost.py` 가 다른지 확인한다.
+
+    numpy 는 0.0 에 pairwise 합을 더한다. 8개 미만은 차례로, 128개까지는 누적기 8개로 나눠 더한 뒤
+    묶고, 그보다 길면 반으로 나눈다. 차례로 더하는 Python `sum` 과는 끝자리가 다를 수 있다.
+    """
+    return 0.0 + _pairwise(values, 0, len(values))
+
+
+def _pairwise(values: Sequence[float], start: int, count: int) -> float:
+    if count < _PAIRWISE_LANES:
+        total = -0.0
+        for index in range(start, start + count):
+            total += values[index]
+        return total
+    if count <= _PAIRWISE_BLOCK:
+        lanes = [values[start + lane] for lane in range(_PAIRWISE_LANES)]
+        index = _PAIRWISE_LANES
+        end = count - count % _PAIRWISE_LANES
+        while index < end:
+            for lane in range(_PAIRWISE_LANES):
+                lanes[lane] += values[start + index + lane]
+            index += _PAIRWISE_LANES
+        total = ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) + (
+            (lanes[4] + lanes[5]) + (lanes[6] + lanes[7])
+        )
+        while index < count:
+            total += values[start + index]
+            index += 1
+        return total
+    half = count // 2
+    half -= half % _PAIRWISE_LANES
+    return _pairwise(values, start, half) + _pairwise(values, start + half, count - half)
