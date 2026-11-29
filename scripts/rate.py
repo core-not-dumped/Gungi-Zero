@@ -53,6 +53,7 @@ from scripts.shared.openings import OPENING_SETS, openings_for
 from scripts.shared.players import (
     RANDOM,
     SEARCH_DEPTHS,
+    SEARCH_GAMES,
     checkpoint_player,
     search_number,
     search_player,
@@ -180,6 +181,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     setup = SETUPS[args.game]
     simulations = setup.evaluation_simulations if args.simulations is None else args.simulations
+    if args.search_depths and setup.name not in SEARCH_GAMES:
+        parser.error(f"--search-depths 는 {', '.join(SEARCH_GAMES)} 에만 있다")
     if min([args.openings, simulations, args.workers, *args.search_depths]) < 1:
         parser.error("--openings, --simulations, --workers 는 1 이상이다")
     try:

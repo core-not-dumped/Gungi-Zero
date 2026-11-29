@@ -65,5 +65,5 @@ def captures_first(
 
 
 def gungi_search_ai(game: Gungi, depth: int, seed: int) -> AlphaBetaAI[GungiPosition, GungiMove]:
-    """군의의 탐색 AI: 말 가치의 합으로 평가하고 잡기부터 본다. torch 를 쓰지 않는다."""
+    """군의의 탐색 AI: 말 가치의 합으로 평가하고 잡기부터 본다."""
     return AlphaBetaAI(game, depth, evaluate=material, order=captures_first, seed=seed)

@@ -26,6 +26,9 @@ from scripts.shared.setups import SEARCH_METHODS, GameSetup
 RANDOM = 0
 # 상대 패널의 탐색 AI 깊이 (ADR-0010).
 SEARCH_DEPTHS = (1, 2, 3)
+# 탐색 AI 를 두는 게임: 풀이가 없는 게임이다. 나노 군의와 틱택토에는 어느 깊이의 탐색 AI 보다 강한
+# 완벽한 상대가 있다 (ADR-0010).
+SEARCH_GAMES = ("mini-gungi",)
 
 
 def search_number(depth: int) -> int:
@@ -38,12 +41,14 @@ def search_name(depth: int) -> str:
 
 
 def search_player(setup: GameSetup, depth: int, seed: int) -> AlphaBetaAI[Any, Any]:
-    """`depth` 수까지 보는 탐색 AI. 군의는 말 가치의 합으로 평가하고 잡기부터 본다. 다른 게임은
-    말이 없어 끝난 국면만 가린다."""
+    """`depth` 수까지 보는 탐색 AI. 말 가치의 합으로 평가하고 잡기부터 본다. `SEARCH_GAMES` 밖의
+    게임이면 `ValueError` 다."""
     game = setup.game
-    if isinstance(game, Gungi):
-        return gungi_search_ai(game, depth, seed)
-    return AlphaBetaAI(game, depth, evaluate=lambda position: 0.0, seed=seed)
+    if setup.name not in SEARCH_GAMES or not isinstance(game, Gungi):
+        raise ValueError(
+            f"{setup.name} 에는 탐색 AI 가 없다 (있는 게임: {', '.join(SEARCH_GAMES)})"
+        )
+    return gungi_search_ai(game, depth, seed)
 
 
 def evaluation_search(

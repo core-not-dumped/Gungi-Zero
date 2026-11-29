@@ -33,13 +33,6 @@ def test_each_depth_reports_its_time_and_a_record_for_each_seat(
         assert sum(record["against_random"][seat].values()) == 2
 
 
-def test_the_search_ai_sits_on_the_named_seat() -> None:
-    game = measure_search.SETUPS["tictactoe"].game
-    start = game.initial_position()
-    opening = game.apply_move(start, game.legal_moves(start)[0])
-
-    results = measure_search.play_opening("tictactoe", 1, 0, opening)
-
-    assert set(results) == {"first", "second"}
-    # 한 수 앞을 보는 쪽은 랜덤 AI 에게 진 판이 있어도 결과는 셋 중 하나다.
-    assert set(results.values()) <= {"win", "draw", "loss"}
+def test_nano_cannot_be_measured() -> None:
+    with pytest.raises(SystemExit):
+        measure_search.main(["--game", "nano-gungi"])

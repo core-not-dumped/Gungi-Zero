@@ -168,11 +168,16 @@ def test_a_generation_without_a_checkpoint_is_refused(tmp_path: Path) -> None:
 def test_search_ais_join_the_ladder_and_get_their_own_ratings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    save_generations(tmp_path, (1, 2))
+    mini = SETUPS["mini-gungi"]
+    for number in (1, 2):
+        torch.manual_seed(number)
+        network = ResNet(mini.game.tensor_shape, mini.game.action_space_size, mini.network)
+        torch.save(network.state_dict(), tmp_path / f"generation-{number:04d}.pt")
     run = FakeRun()
     monkeypatch.setattr(rate, "start_wandb", lambda mode: run)
 
-    arguments = ["--checkpoint-dir", str(tmp_path), "--device", "cpu", "--openings", "1"]
+    arguments = ["--game", "mini-gungi", "--checkpoint-dir", str(tmp_path), "--device", "cpu"]
+    arguments += ["--openings", "1"]
     assert rate.main([*arguments, "--simulations", "2", "--search-depths", "2", "1"]) == 0
 
     summary = json.loads(capsys.readouterr().out.splitlines()[-1])
@@ -196,3 +201,13 @@ def test_search_pairs_link_each_depth_to_random_the_shallower_depth_and_the_anch
         (5, -3),
         (10, -3),
     ]
+
+
+def test_nano_has_no_search_ai(tmp_path: Path) -> None:
+    """나노 군의에는 어느 깊이의 탐색 AI 보다 강한 완벽한 상대가 있다 (ADR-0010)."""
+    save_generations(tmp_path, (1,))
+
+    with pytest.raises(SystemExit):
+        rate.main(
+            ["--checkpoint-dir", str(tmp_path), "--search-depths", "1", "--wandb", "disabled"]
+        )

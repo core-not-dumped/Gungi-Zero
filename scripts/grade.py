@@ -27,7 +27,7 @@ from ai.random_play import RandomAI
 from eval.ladder import play_pair
 from scripts.shared.grading import grade_trials
 from scripts.shared.openings import OPENING_SETS, SOLVED_GAMES, openings_for
-from scripts.shared.players import checkpoint_player, search_name, search_player
+from scripts.shared.players import SEARCH_GAMES, checkpoint_player, search_name, search_player
 from scripts.shared.setups import SEARCH_METHODS, SETUPS, GameSetup
 from scripts.shared.solution import SOLUTION_PATH
 
@@ -101,6 +101,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     solved = setup.name in SOLVED_GAMES
     if solved and (args.opponent or args.search_depths or args.opening_set != OPENING_SETS[0]):
         parser.error("풀이가 있는 게임은 시험 판으로 채점한다. 상대와 시작 판을 고르지 않는다")
+    if args.search_depths and setup.name not in SEARCH_GAMES:
+        parser.error(f"--search-depths 는 {', '.join(SEARCH_GAMES)} 에만 있다")
     if any(depth < 1 for depth in args.search_depths):
         parser.error("--search-depths 는 1 이상이다")
     files = [*args.checkpoint, *([args.opponent] if args.opponent else [])]

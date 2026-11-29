@@ -22,7 +22,7 @@ from ai.episode import play_episode
 from ai.random_play import RandomAI
 from games.base import Player
 from scripts.shared.openings import OPENING_SETS, openings_for
-from scripts.shared.players import SEARCH_DEPTHS, search_player
+from scripts.shared.players import SEARCH_DEPTHS, SEARCH_GAMES, search_player
 from scripts.shared.setups import SETUPS
 
 
@@ -57,7 +57,7 @@ def _play(arguments: tuple[str, int, int, Any]) -> dict[str, str]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="탐색 AI 의 수당 시간과 랜덤 AI 상대 성적을 잰다")
-    parser.add_argument("--game", choices=tuple(SETUPS), default="mini-gungi")
+    parser.add_argument("--game", choices=SEARCH_GAMES, default=SEARCH_GAMES[0])
     parser.add_argument("--depths", type=int, nargs="+", default=list(SEARCH_DEPTHS))
     parser.add_argument("--openings", type=int, default=100, help="시험 시작 판 수")
     parser.add_argument("--opening-set", choices=OPENING_SETS, default=OPENING_SETS[0])

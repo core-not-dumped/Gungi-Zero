@@ -146,3 +146,11 @@ def test_search_ais_can_be_chosen_as_opponents(
     [result] = lines(capsys)
     opponents = [match["opponent"] for match in result["matches"]]
     assert opponents == ["random", "search-1", "search-2"]
+
+
+@pytest.mark.parametrize("game", ["nano-gungi", "tictactoe"])
+def test_games_with_a_perfect_opponent_have_no_search_ai(game: str, tmp_path: Path) -> None:
+    file = save_network(game, tmp_path / "generation-0001.pt")
+
+    with pytest.raises(SystemExit):
+        grade.main(["--game", game, "--checkpoint", str(file), "--search-depths", "1"])

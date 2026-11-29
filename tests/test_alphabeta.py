@@ -144,3 +144,13 @@ def test_the_same_seed_plays_the_same_move_and_ties_are_drawn_by_the_seed() -> N
 def test_a_depth_below_one_is_refused() -> None:
     with pytest.raises(ValueError, match="깊이"):
         AlphaBetaAI(MINI, 0, evaluate=material)
+
+
+def test_the_composition_root_offers_the_search_ai_only_without_a_solution() -> None:
+    from scripts.shared.players import search_player
+    from scripts.shared.setups import SETUPS
+
+    assert search_player(SETUPS["mini-gungi"], 1, seed=0).depth == 1
+    for name in ("nano-gungi", "tictactoe"):
+        with pytest.raises(ValueError, match="탐색 AI"):
+            search_player(SETUPS[name], 1, seed=0)
