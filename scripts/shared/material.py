@@ -1,7 +1,9 @@
 """군의의 탐색 AI(`eval.alphabeta`)가 쓰는 평가 함수와 수 순서: 말 가치의 합 (ADR-0010).
 
-말 가치표는 지어낸 값이라 fixture 처럼 소유자가 검토한다. 바꾸면 상대 패널이 바뀌어 그 전의 Optuna
-점수와 비교할 수 없다 — 가치표의 지문(`piece_values_fingerprint`)을 기록에 남긴다.
+말 가치표는 후보(`PIECE_VALUE_CANDIDATES`)끼리 탐색 AI 리그(`scripts.compare_piece_values`)를 돌려
+가장 강한 것으로 고르고, 소유자가 확인한다 (ADR-0010). Optuna 로 고르지 않는다 — 가치표는 상대
+패널의 정의라 시도마다 바꾸면 점수를 비교할 수 없고, 상대를 약하게 하는 값이 뽑힌다. 바꾸면 그
+전의 Optuna 점수와 비교하지 않는다. 가치표의 지문(`piece_values_fingerprint`)을 기록에 남긴다.
 """
 
 from __future__ import annotations
@@ -9,17 +11,33 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from functools import partial
 
 from eval.alphabeta import AlphaBetaAI
 from games.mini_gungi import SIDES, Gungi, GungiMove, GungiPosition, PieceType
 
-# 처음 안 (2026-11-29). 帥 는 잡히면 끝이라 승패로 보고 가치를 두지 않는다.
-PIECE_VALUES: Mapping[PieceType, float] = {
-    PieceType.MARSHAL: 0.0,
-    PieceType.PAWN: 1.0,
-    PieceType.LANCE: 3.0,
-    PieceType.GENERAL: 5.0,
+
+def piece_values(pawn: float, lance: float, general: float) -> Mapping[PieceType, float]:
+    """兵·槍·大 의 가치. 帥 는 잡히면 끝이라 승패로 보고 가치를 두지 않는다."""
+    return {
+        PieceType.MARSHAL: 0.0,
+        PieceType.PAWN: pawn,
+        PieceType.LANCE: lance,
+        PieceType.GENERAL: general,
+    }
+
+
+# 리그의 후보 (兵-槍-大). 첫 번째가 처음 안이고, 리그에서 동점이면 이것을 남긴다. 兵 을 1 로 두고
+# 槍·大 의 비율만 바꾼다 — 값을 모두 몇 배 해도 고르는 수는 같다.
+PIECE_VALUE_CANDIDATES: dict[str, Mapping[PieceType, float]] = {
+    "1-3-5": piece_values(1.0, 3.0, 5.0),
+    "1-2-3": piece_values(1.0, 2.0, 3.0),
+    "1-2-4": piece_values(1.0, 2.0, 4.0),
+    "1-3-6": piece_values(1.0, 3.0, 6.0),
+    "1-4-7": piece_values(1.0, 4.0, 7.0),
 }
+# 탐색 AI 가 쓰는 가치표. 리그(4단계가 끝난 뒤)로 고르기 전까지는 처음 안이다.
+PIECE_VALUES: Mapping[PieceType, float] = PIECE_VALUE_CANDIDATES["1-3-5"]
 
 
 def piece_values_fingerprint(values: Mapping[PieceType, float] = PIECE_VALUES) -> str:
@@ -64,6 +82,14 @@ def captures_first(
     return [move for _, _, move in captures + rest]
 
 
-def gungi_search_ai(game: Gungi, depth: int, seed: int) -> AlphaBetaAI[GungiPosition, GungiMove]:
-    """군의의 탐색 AI: 말 가치의 합으로 평가하고 잡기부터 본다."""
-    return AlphaBetaAI(game, depth, evaluate=material, order=captures_first, seed=seed)
+def gungi_search_ai(
+    game: Gungi, depth: int, seed: int, values: Mapping[PieceType, float] = PIECE_VALUES
+) -> AlphaBetaAI[GungiPosition, GungiMove]:
+    """군의의 탐색 AI: 말 가치(`values`)의 합으로 평가하고 잡기부터 본다."""
+    return AlphaBetaAI(
+        game,
+        depth,
+        evaluate=partial(material, values=values),
+        order=partial(captures_first, values=values),
+        seed=seed,
+    )

@@ -1,0 +1,55 @@
+"""말 가치표 후보의 리그 (ADR-0010). 시작 판은 초기 국면에서 한 수를 둔 판으로 바꾼다."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts import compare_piece_values
+from scripts.shared.material import PIECE_VALUE_CANDIDATES, PIECE_VALUES
+from scripts.shared.openings import Openings
+
+
+def few_openings(setup: Any, count: int, solution: Path | None = None, **options: Any) -> Openings:
+    assert options["opening_set_name"] == "practice"
+    game = setup.game
+    start = game.initial_position()
+    moves = game.legal_moves(start)[:count]
+    return Openings([game.apply_move(start, move) for move in moves], "practice_openings", "abc")
+
+
+def test_the_draft_is_the_first_candidate_and_the_values_in_use() -> None:
+    assert next(iter(PIECE_VALUE_CANDIDATES)) == "1-3-5"
+    assert PIECE_VALUE_CANDIDATES["1-3-5"] == PIECE_VALUES
+
+
+def test_the_most_points_win_and_ties_keep_the_draft_then_the_earlier() -> None:
+    order = ["1-3-5", "1-2-4", "1-3-6"]
+    choose = compare_piece_values.choose
+
+    assert choose({"1-3-5": 10, "1-2-4": 12, "1-3-6": 8}, order) == "1-2-4"
+    assert choose({"1-3-5": 12, "1-2-4": 12, "1-3-6": 8}, order) == "1-3-5"
+    assert choose({"1-3-5": 8, "1-2-4": 12, "1-3-6": 12}, order) == "1-2-4"
+
+
+def test_every_pair_plays_both_seats_and_the_points_add_up(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(compare_piece_values, "openings_for", few_openings)
+
+    arguments = ["--depths", "1", "--openings", "2", "--candidates", "1-3-5", "1-2-4", "1-4-7"]
+    assert compare_piece_values.main(arguments) == 0
+
+    *matches, summary = (json.loads(line) for line in capsys.readouterr().out.splitlines())
+    assert len(matches) == 3
+    assert all(m["wins"] + m["draws"] + m["losses"] == 4 for m in matches)
+    # 대진마다 4판이 승점 4 를 나눈다.
+    assert sum(summary["points"].values()) == 12
+    assert summary["chosen"] in summary["points"]
+    assert summary["openings"]["set"] == "practice"
+
+
+def test_a_single_candidate_is_refused() -> None:
+    with pytest.raises(SystemExit):
+        compare_piece_values.main(["--candidates", "1-3-5"])
