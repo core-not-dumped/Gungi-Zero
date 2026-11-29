@@ -1,0 +1,2 @@
+{"set": "test", "count": 100, "mover_wins_within_5": 9, "mover_loses_within_5": 8}
+{"set": "practice", "count": 50, "mover_wins_within_5": 6, "mover_loses_within_5": 0}
