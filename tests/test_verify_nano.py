@@ -13,6 +13,7 @@ from eval.solver import Solution, Verdict, solve
 from eval.trial_positions import Stratum, select_trials
 from games.mini_gungi import Gungi
 from scripts import verify_nano
+from scripts.shared.hyperparameters import NANO_GUNGI_EVALUATION_SIMULATIONS
 from scripts.shared.setups import SETUPS
 from scripts.verify_nano import NanoVerification, measure, metrics_of
 from tests.solver_helpers import SMALL_NANO
@@ -137,7 +138,7 @@ def test_the_command_trains_or_loads_then_reports_the_criterion_in_its_status(
 
     assert (asked["generations"], asked["seed"], asked["device"]) == (3, 7, "cpu")
     assert run.finished
-    assert run.config["evaluation"]["simulations"] == 100
+    assert run.config["evaluation"]["simulations"] == NANO_GUNGI_EVALUATION_SIMULATIONS
     assert run.config["evaluation"]["temperature"] == 0
     assert run.config["evaluation"]["trials_fingerprint"] == "abc"
     metrics, step = run.logged[-1]

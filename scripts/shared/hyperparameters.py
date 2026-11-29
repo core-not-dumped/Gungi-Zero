@@ -80,8 +80,9 @@ TICTACTOE_EVALUATION_TEMPERATURE = 0.0
 NANO_GUNGI_INITIAL_START_FRACTION = 0.25
 # 나노 검증(`scripts.verify_nano`)이 학습하는 세대 수.
 NANO_GUNGI_GENERATIONS = 100
-# 평가 대국의 탐색 횟수와 temperature (ADR-0007).
-NANO_GUNGI_EVALUATION_SIMULATIONS = 100
+# 평가 대국의 탐색 횟수와 temperature (ADR-0007). 2026-11-29 에 100 에서 800 으로 올렸다.
+# 튜닝(`scripts.optimize`·`tune`)의 연습용 판 채점도 이 값을 쓴다.
+NANO_GUNGI_EVALUATION_SIMULATIONS = 800
 NANO_GUNGI_EVALUATION_TEMPERATURE = 0.0
 # 최선수 비율 진단이 보는 국면 수와 뽑는 시드.
 NANO_GUNGI_BEST_MOVE_SAMPLE = 5000
