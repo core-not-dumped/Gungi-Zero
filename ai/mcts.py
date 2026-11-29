@@ -14,12 +14,13 @@ import math
 import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Generic
+from typing import Generic, Protocol
 
 import numpy as np
 import numpy.typing as npt
 import torch
 
+from ai.base import PositionContraT
 from ai.batched import Steps, run_alone
 from ai.episode import value_for
 from ai.network import Network
@@ -50,16 +51,21 @@ class SearchResult(Generic[MoveT]):
     # 루트의 합법수와 각 수를 방문한 횟수. 같은 순서다.
     moves: tuple[MoveT, ...]
     visits: tuple[int, ...]
-    # `(action_space_size,)` 방문 분포. **정규형** 행동 인덱스이고 합이 1 이다.
+    # `(action_space_size,)` 정책 타깃 (`CONTEXT.md`). **정규형** 행동 인덱스이고 합이 1 이다.
+    # PUCT 는 방문 분포, Gumbel 은 개선된 정책이다.
     policy: npt.NDArray[np.float32]
+    # 탐색이 정한 둘 수. Gumbel 이 정하고, PUCT 는 `None` 이라 `select_move` 가 방문 수로 고른다.
+    chosen: MoveT | None = None
 
     def select_move(self, temperature: float, rng: random.Random) -> MoveT:
-        """방문 수의 `1 / temperature` 제곱에 비례해 고른다.
+        """탐색이 정한 수가 있으면 그 수다. 없으면 방문 수의 `1 / temperature` 제곱에 비례해 고른다.
 
         0 이면 가장 많이 방문한 수를 고르고, 여럿이면 그중에서 무작위다.
         """
         if temperature < 0:
             raise ValueError(f"temperature 는 0 이상이다: {temperature}")
+        if self.chosen is not None:
+            return self.chosen
         most = max(self.visits)
         if temperature == 0:
             weights = [float(count == most) for count in self.visits]
@@ -67,6 +73,14 @@ class SearchResult(Generic[MoveT]):
             # 가장 큰 값으로 먼저 나눠 낮은 temperature 에서도 넘치지 않게 한다.
             weights = [(count / most) ** (1 / temperature) for count in self.visits]
         return rng.choices(self.moves, weights=weights)[0]
+
+
+class Search(Protocol[PositionContraT, MoveT]):
+    """탐색 방식 하나 (`CONTEXT.md`). `MCTS`(PUCT)와 `ai.gumbel.GumbelSearch` 가 있다."""
+
+    def search(self, position: PositionContraT) -> SearchResult[MoveT]: ...
+
+    def search_steps(self, position: PositionContraT) -> Steps[SearchResult[MoveT]]: ...
 
 
 class _Node(Generic[PositionT, MoveT]):
@@ -199,11 +213,11 @@ class MCTS(Generic[PositionT, MoveT]):
 
 
 class MCTSAI(Generic[PositionT, MoveT]):
-    """탐색해 방문 수로 수를 고르는 AI (`CONTEXT.md`)."""
+    """탐색해 수를 고르는 AI (`CONTEXT.md`). 탐색이 정한 수가 없으면(PUCT) 방문 수로 고른다."""
 
     def __init__(
         self,
-        mcts: MCTS[PositionT, MoveT],
+        mcts: Search[PositionT, MoveT],
         *,
         temperature: float = 0.0,
         seed: int | None = None,

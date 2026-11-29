@@ -8,11 +8,11 @@ import pytest
 import torch
 
 from ai.batched import EvaluationCache, run_batched
-from ai.self_play import play_self_play_episode, play_self_play_episodes
+from ai.self_play import SelfPlayConfig, play_self_play_episode, play_self_play_episodes
 from games.mini_gungi import Gungi
 from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import TicTacToe
-from scripts.shared.hyperparameters import NANO_GUNGI_SELF_PLAY, TICTACTOE_SELF_PLAY
+from scripts.shared.hyperparameters import GUMBEL, NANO_GUNGI_SELF_PLAY, TICTACTOE_SELF_PLAY
 
 
 class PerBoardNetwork:
@@ -111,8 +111,9 @@ def assert_same(one, other) -> None:
     [
         (TicTacToe(), replace(TICTACTOE_SELF_PLAY, simulations=12)),
         (Gungi(NANO_GUNGI), replace(NANO_GUNGI_SELF_PLAY, simulations=12)),
+        (Gungi(NANO_GUNGI), SelfPlayConfig(12, gumbel=GUMBEL)),
     ],
-    ids=["tictactoe", "nano"],
+    ids=["tictactoe", "nano", "nano-gumbel"],
 )
 @pytest.mark.parametrize("parallel", [1, 4])
 def test_games_played_together_equal_games_played_one_by_one(game, config, parallel) -> None:
@@ -171,8 +172,9 @@ def test_a_cache_that_holds_nothing_is_refused() -> None:
     [
         (TicTacToe(), replace(TICTACTOE_SELF_PLAY, simulations=12)),
         (Gungi(NANO_GUNGI), replace(NANO_GUNGI_SELF_PLAY, simulations=12)),
+        (Gungi(NANO_GUNGI), SelfPlayConfig(12, gumbel=GUMBEL)),
     ],
-    ids=["tictactoe", "nano"],
+    ids=["tictactoe", "nano", "nano-gumbel"],
 )
 def test_remembering_does_not_change_the_games(game, config) -> None:
     games = [(seed, None) for seed in range(8)]

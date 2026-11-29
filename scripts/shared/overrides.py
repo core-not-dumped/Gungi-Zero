@@ -51,10 +51,12 @@ def apply_overrides(setup: GameSetup, overrides: Mapping[str, float]) -> GameSet
         names = {field.name for field in fields(config)}
         return {name: value for name, value in overrides.items() if name in names}
 
-    noise = replace(
-        setup.training.self_play.root_noise,
-        **{_NOISE[name]: value for name, value in overrides.items() if name in _NOISE},
-    )
+    noise = setup.training.self_play.root_noise
+    noise_overrides = {_NOISE[name]: value for name, value in overrides.items() if name in _NOISE}
+    if noise_overrides:
+        if noise is None:
+            raise ValueError(f"루트 노이즈가 없는 탐색 방식이다: {sorted(noise_overrides)}")
+        noise = replace(noise, **noise_overrides)
     self_play = replace(setup.training.self_play, root_noise=noise, **chosen(SelfPlayConfig))
     training = replace(setup.training, self_play=self_play, **chosen(TrainingConfig))
     return replace(

@@ -32,8 +32,9 @@ def test_overrides_reach_the_network_the_noise_and_the_starts() -> None:
     )
 
     assert (changed.network.blocks, changed.network.channels) == (2, 32)
-    assert changed.training.self_play.root_noise.epsilon == 0.4
-    assert changed.training.self_play.root_noise.alpha == NANO.training.self_play.root_noise.alpha
+    noise, before = changed.training.self_play.root_noise, NANO.training.self_play.root_noise
+    assert noise is not None and before is not None
+    assert (noise.epsilon, noise.alpha) == (0.4, before.alpha)
     assert changed.initial_start_fraction == 0.5
 
 

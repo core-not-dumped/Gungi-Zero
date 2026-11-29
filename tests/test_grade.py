@@ -65,7 +65,9 @@ def small() -> Solution:
     return solve(Gungi(SMALL_NANO), move_limit=SMALL_NANO.move_limit)
 
 
+@pytest.mark.parametrize("method", ["puct", "gumbel"])
 def test_a_solved_game_is_graded_on_its_trial_positions(
+    method: str,
     small: Solution,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -88,9 +90,10 @@ def test_a_solved_game_is_graded_on_its_trial_positions(
     monkeypatch.setitem(grade.SETUPS, "nano-gungi", replace(setup, game=game))
 
     arguments = ["--checkpoint", str(path), "--simulations", "2", "--device", "cpu"]
-    assert grade.main(arguments) == 0
+    assert grade.main([*arguments, "--method", method]) == 0
 
     [result] = lines(capsys)
+    assert result["method"] == method
     assert result["trials"]["total"] == 5
     assert result["trials"]["passed"] == 5 - len(result["trials"]["failed"])
     assert [(s["name"], s["total"]) for s in result["trials"]["strata"]] == [

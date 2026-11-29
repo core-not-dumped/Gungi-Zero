@@ -44,6 +44,7 @@ def test_every_suggested_value_reaches_the_setup() -> None:
     assert setup.training.learning_rate == 3e-4
     play = setup.training.self_play
     assert (play.simulations, play.c_puct, play.exploration_moves) == (200, 1.5, 6)
+    assert play.root_noise is not None
     assert (play.root_noise.epsilon, play.root_noise.alpha) == (0.2, 1.0)
 
 

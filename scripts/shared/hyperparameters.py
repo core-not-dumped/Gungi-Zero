@@ -40,12 +40,32 @@ alpha 를 1.08 에서 1.09 로 고쳤다. 위의 기록과 그때까지의 성�
 `docs/speedup.md`). 대국마다의 시드와 시작 국면은 그대로이고, 작업자마다 묶는 크기와 답 기억이
 따로라 GPU 에서 부동소수점 끝자리부터 갈릴 수 있다. 평가는 CUDA 그대로다 — CPU 는 어느 작업자
 수에서도 느렸다.
+
+2026-11-29, 탐색 방식 Gumbel 을 더했다 (ADR-0009, `GUMBEL`). 아래 게임마다의 자가 대국 설정은
+모두 PUCT 이고 값은 그대로다. Gumbel 로 고르면(`scripts.shared.setups.with_method`) 탐색 횟수만
+남기고 루트 노이즈와 temperature 수를 뺀다.
+
+2026-11-29, 틱택토 Gumbel 검증 (`TICTACTOE_GUMBEL_INITIAL_START_FRACTION`). PUCT 와 같이 초기
+국면에서만 시작하면 학습 시드 0·1·2 의 후수 패배가 4·27·0판, 가치 일치율이 0.28·0.28·0.31 이었다.
+마지막 세대 자가 대국은 96~100판이 무승부였다. temperature 가 없어 드문 국면을 겪지 못한 것으로
+보았고, 나노처럼 75% 를 도달 가능한 국면에서 시작하자 세 시드 모두 무패, 일치율 0.86~0.91 이었다
+(Windows CPU, torch 스레드 1, 일회성 스크립트). 탐색과 다른 값은 그대로다. PUCT 틱택토는 바꾸지
+않았다.
 """
 
+from dataclasses import replace
+
+from ai.gumbel import GumbelConfig
 from ai.mcts import RootNoise
 from ai.resnet import ResNetConfig
 from ai.self_play import SelfPlayConfig
 from ai.training import TrainingConfig
+
+# Gumbel 탐색 방식의 고유 값 (ADR-0009). mctx `gumbel_muzero_policy` 의 기본값이고 튜닝하지 않는다.
+# 게임마다 같다. Gumbel 로 고르면 자가 대국은 이 값으로, 평가는 노이즈를 끈 `EVALUATION_GUMBEL`
+# 로 둔다. 탐색 횟수와 c_puct 밖의 PUCT 고유 값(루트 노이즈, temperature 수)은 쓰지 않는다.
+GUMBEL = GumbelConfig(considered=16, c_visit=50.0, c_scale=0.1, gumbel_scale=1.0)
+EVALUATION_GUMBEL = replace(GUMBEL, gumbel_scale=0.0)
 
 TICTACTOE_SELF_PLAY = SelfPlayConfig(
     simulations=50,
@@ -79,6 +99,9 @@ TICTACTOE_GENERATIONS = 50
 # 평가 대국의 탐색 횟수와 temperature.
 TICTACTOE_EVALUATION_SIMULATIONS = 50
 TICTACTOE_EVALUATION_TEMPERATURE = 0.0
+# Gumbel 로 학습할 때 자가 대국 가운데 초기 국면에서 시작하는 판의 비율. 나머지는 도달 가능하고
+# 끝나지 않은 상태에서 균등하게 뽑는다. PUCT 는 첫 9수 temperature 가 그 탐험을 맡아 1 이다.
+TICTACTOE_GUMBEL_INITIAL_START_FRACTION = 0.25
 
 # 자가 대국 가운데 시작 국면에서 시작하는 판의 비율. 나머지는 도달 가능하고 끝나지 않은 상태에서
 # 균등하게 뽑는다 (ADR-0007).

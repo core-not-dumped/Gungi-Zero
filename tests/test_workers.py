@@ -12,7 +12,7 @@ from ai.workers import SelfPlayWorkers
 from games.mini_gungi import Gungi
 from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import TicTacToe
-from scripts.shared.hyperparameters import NANO_GUNGI_SELF_PLAY, TICTACTOE_SELF_PLAY
+from scripts.shared.hyperparameters import GUMBEL, NANO_GUNGI_SELF_PLAY, TICTACTOE_SELF_PLAY
 from tests.stub_networks import FailingModule, PerBoardModule
 from tests.test_batched import assert_same
 
@@ -37,10 +37,11 @@ def nano_games() -> list:
     return [(seed, [None, later][seed % 2]) for seed in range(7)]
 
 
+@pytest.mark.parametrize("self_play", [NANO_GUNGI_SELF_PLAY, SelfPlayConfig(8, gumbel=GUMBEL)])
 @pytest.mark.parametrize("cache", [0, 10_000])
-def test_two_workers_play_the_same_games_as_one(cache: int) -> None:
+def test_two_workers_play_the_same_games_as_one(cache: int, self_play: SelfPlayConfig) -> None:
     network = PerBoardModule(NANO.action_space_size).eval()
-    settings = config(NANO_GUNGI_SELF_PLAY, evaluation_cache=cache)
+    settings = config(self_play, evaluation_cache=cache)
     games = nano_games()
 
     with SelfPlayWorkers(NANO, network, settings) as alone:

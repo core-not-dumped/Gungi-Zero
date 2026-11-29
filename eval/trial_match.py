@@ -13,7 +13,7 @@ from typing import Generic
 from ai.base import AI
 from ai.batched import EvaluationCache, Steps, run_batched
 from ai.episode import Episode, play_episode
-from ai.mcts import MCTS
+from ai.mcts import Search
 from ai.network import Network
 from eval.solver import Verdict
 from eval.trial_positions import Trial
@@ -73,7 +73,7 @@ def _refuse_lost(trials: Sequence[Trial[PositionT]]) -> None:
 def play_trials_together(
     game: Game[PositionT, MoveT],
     trials: Sequence[Trial[PositionT]],
-    search: MCTS[PositionT, MoveT],
+    search: Search[PositionT, MoveT],
     opponent: Callable[[int], AI[PositionT, MoveT]],
     *,
     network: Network,
@@ -83,6 +83,7 @@ def play_trials_together(
 ) -> tuple[TrialResult[PositionT, MoveT], ...]:
     """`play_trials` 를 `parallel` 판까지 함께 두며 신경망 평가를 묶어 한다. 시험받는 쪽은
     temperature 0 의 `search` 이고, 가장 많이 방문한 수가 여럿이면 시험 판의 순번을 시드로 고른다.
+    탐색이 둘 수를 정하면(Gumbel) 그 수를 둔다.
 
     판을 따로따로 평가하는 `network` 라면, `challenger` 가 순번을 시드로 한 `MCTSAI` 인
     `play_trials` 와 같은 대국이다. `search` 의 신경망은 쓰지 않고 `network` 가 평가한다. 지는 시험

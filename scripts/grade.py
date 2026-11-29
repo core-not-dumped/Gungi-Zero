@@ -2,10 +2,12 @@
 
 uv run python -m scripts.grade --checkpoint <파일> [<파일> …]
 uv run python -m scripts.grade --game mini-gungi --checkpoint <파일> --opponent <기준 파일>
+uv run python -m scripts.grade --method gumbel --simulations 16 --checkpoint <파일>
 
 풀이가 있는 게임(나노 군의)은 시험 판 200개의 통과 수와 실패한 판의 순번을 낸다. 그 밖의 게임은
 시작 판마다 선후를 바꿔 랜덤 AI, 그리고 `--opponent` 의 세대와 둔 성적을 낸다. 체크포인트마다
-JSON 한 줄이다. 완료 기준의 판정은 `scripts.verify_nano` 가 한다.
+JSON 한 줄이다. 완료 기준의 판정은 `scripts.verify_nano` 가 한다. 탐색 방식(`--method`)의 기본은
+PUCT 이고, Gumbel 은 노이즈를 끈다.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from eval.ladder import play_pair
 from scripts.shared.grading import grade_trials
 from scripts.shared.openings import SOLVED_GAMES, openings_for
 from scripts.shared.players import checkpoint_player
-from scripts.shared.setups import SETUPS, GameSetup
+from scripts.shared.setups import SEARCH_METHODS, SETUPS, GameSetup
 from scripts.shared.solution import SOLUTION_PATH
 
 Player = Callable[[int], AI[Any, Any]]
@@ -67,6 +69,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--game", choices=tuple(SETUPS), default="nano-gungi")
     parser.add_argument("--checkpoint", type=Path, nargs="+", required=True)
     parser.add_argument("--simulations", type=int, help="기본은 그 게임의 평가 탐색 횟수")
+    parser.add_argument(
+        "--method", choices=SEARCH_METHODS, default=SEARCH_METHODS[0], help="평가 탐색 방식"
+    )
     parser.add_argument("--device", help="기본은 CUDA 가 있으면 cuda, 없으면 cpu")
     parser.add_argument("--solution", type=Path, default=SOLUTION_PATH)
     parser.add_argument("--openings", type=int, default=20, help="풀이가 없는 게임의 시작 판 수")
@@ -84,13 +89,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"체크포인트가 없다: {missing}")
 
     def player_of(file: Path) -> Player:
-        ai = checkpoint_player(setup, file, simulations=simulations, device=device)
+        ai = checkpoint_player(
+            setup, file, simulations=simulations, device=device, method=args.method
+        )
         return lambda index: ai
 
     try:
         if solved:
             grade_trial_file = grade_trials(
-                setup, args.solution, simulations=simulations, device=device
+                setup, args.solution, simulations=simulations, device=device, method=args.method
             )
         else:
             opponents: list[tuple[str, Player]] = [
@@ -107,6 +114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "game": setup.name,
             "checkpoint": str(file),
             "simulations": simulations,
+            "method": args.method,
             **(grade_trial_file(file) if solved else grade(player_of(file))),
         }
         print(json.dumps(result, ensure_ascii=False), flush=True)

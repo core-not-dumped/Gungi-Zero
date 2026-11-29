@@ -33,10 +33,17 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 - `uv run python -m scripts.nano_trials` — 풀이에서 시험 판을 뽑아 층마다의 개수와 지문을 찍는다. 층·개수·시드를 바꾸면 ADR 을 고친다.
 - `engine/`, `games/mini_gungi.py`·`nano_gungi.py`, `eval/`(solver·완벽한 상대·시험 판), `scripts/solve_nano.py`·`nano_trials.py`·`shared/solution.py`·`shared/trials.py` 를 바꾸면 `-m from_scratch` 를 다시 돌린다. CI 는 나노 군의를 풀지 않는다.
 
+### 탐색 방식 (4단계)
+
+- 탐색 방식은 PUCT(`ai/mcts.py`)와 Gumbel(`ai/gumbel.py`, mctx `gumbel_muzero_policy` 와 같은 계산)이다. 자가 대국은 `SelfPlayConfig.gumbel` 이 있으면 Gumbel 이고, 루트 노이즈·`exploration_moves` 와 함께 쓰면 만들 때 `ValueError` 다. `scripts.shared.setups.with_method` 가 게임 설정을 Gumbel 로 바꾼다. 게임마다의 하이퍼파라미터는 모두 PUCT 이고, Gumbel 고유 값(`GUMBEL`, 평가용 `EVALUATION_GUMBEL` 은 노이즈 0)은 `scripts/shared/hyperparameters.py` 한 곳에 있다.
+- 평가 쪽은 `--method`(기본 `puct`)로 고른다: `scripts.grade`, `scripts.verify_tictactoe`, `scripts.benchmark`(여럿이면 차례로 잰다). `scripts.shared.players` 의 AI 도 `method` 를 받는다. 대국 화면·난이도·묘수풀이는 PUCT 그대로다.
+- `uv run python -m scripts.verify_tictactoe --method gumbel` — Gumbel, 탐색 50 으로 처음부터 학습해 PUCT 와 같은 기준(선수·후수 각 100판 무패)으로 잰다. 2026-11-29 에 통과했다(학습 시드 0, 가치 일치율 0.89). 초기 국면에서만 시작하면 temperature 가 없어 드문 국면을 겪지 못해 시드 0·1 이 후수에서 졌고(일치율 약 0.28), 자가 대국의 75% 를 도달 가능한 국면에서 시작해 시드 0~2 가 무패였다 (`TICTACTOE_GUMBEL_INITIAL_START_FRACTION`, 하이퍼파라미터의 바꾼 기록).
+- 같은 탐색 횟수(100)에서 Gumbel 의 자가 대국은 나노 2.8배·미니 1.5배 걸린다 (`docs/speedup.md` 의 4단계 절).
+
 ### 틱택토 검증 (2단계, 2026-11-27 통과)
 
 - `uv run python -m scripts.verify_tictactoe` — 처음부터 학습해 완벽한 상대와 둔다. 학습 시드 0 은 선수·후수 각 100판 무패, 가치 일치율 0.79 였다. 100판 중 서로 다른 대국은 선수 5가지, 후수 60가지라 "100판 무패" 가 시험하는 국면은 판 수보다 훨씬 좁다.
-- 로컬 CPU(Windows, torch 스레드 1)에서 420초가 걸려 CI 의 5분 기준을 넘는다. CI 는 1세대 스모크 테스트만 돌고, 완료 기준은 `uv run pytest -m from_scratch` 로 로컬에서 확인한다. `-m from_scratch` 는 나노 군의 풀이와 그 확인(약 16분)도 함께 돌린다. CI 환경(리눅스)에서는 학습 전체를 재지도 통과시키지도 않았다.
+- 로컬 CPU(Windows, torch 스레드 1)에서 420초가 걸려 CI 의 5분 기준을 넘는다. CI 는 1세대 스모크 테스트만 돌고(PUCT·Gumbel), 완료 기준은 `uv run pytest -m from_scratch` 로 로컬에서 확인한다. `-m from_scratch` 는 Gumbel 틱택토 학습과 나노 군의 풀이와 그 확인(약 16분)도 함께 돌린다. CI 환경(리눅스)에서는 학습 전체를 재지도 통과시키지도 않았다.
 - `ai/`, `games/base.py`, `games/tictactoe.py`, `eval/`(solver·완벽한 상대·harness), `scripts/train.py`·`verify_tictactoe.py`·`shared/setups.py`·`shared/training.py`, 틱택토 하이퍼파라미터를 바꾸면 `-m from_scratch` 를 다시 돌린다. CI 는 학습이 약해지는 변경을 잡지 못한다.
 
 ## 원칙

@@ -12,7 +12,6 @@ import torch
 from ai.batched import EvaluationCache
 from ai.checkpoint import load_network
 from ai.graphed import GraphedNetwork
-from ai.mcts import MCTS
 from ai.network import Network
 from eval.perfect import PerfectAI
 from eval.solver import Solution
@@ -20,6 +19,7 @@ from eval.trial_match import play_trials_together
 from eval.trial_positions import Trial
 from games.mini_gungi import Gungi
 from scripts.shared.hyperparameters import GRADE_EVALUATION_CACHE, GRADE_PARALLEL_TRIALS
+from scripts.shared.players import evaluation_search
 from scripts.shared.setups import GameSetup
 from scripts.shared.solution import load_solution_of
 from scripts.shared.trials import fingerprint, nano_trials
@@ -33,9 +33,11 @@ def grade_trials(
     device: str,
     trials: Sequence[Trial[Any]] | None = None,
     solution: Solution[Any, Any] | None = None,
+    method: str = "puct",
 ) -> Callable[[Path], dict[str, Any]]:
     """체크포인트를 시험 판에서 채점하는 함수. 풀이는 여기서 한 번 읽는다. `trials` 를 주면
-    2.5단계의 시험 판 대신 그것을, `solution` 을 주면 읽어 둔 풀이를 쓴다.
+    2.5단계의 시험 판 대신 그것을, `solution` 을 주면 읽어 둔 풀이를 쓴다. 시험받는 쪽은
+    `method` 의 평가 탐색(`scripts.shared.players.evaluation_search`)으로 둔다.
 
     시험 판을 함께 두며 평가를 묶고 답을 기억한다. CUDA 에서는 평가를 기록해 재생한다.
     """
@@ -56,7 +58,9 @@ def grade_trials(
         results = play_trials_together(
             game,
             trials,
-            MCTS(game, evaluator, simulations=simulations, device=device),
+            evaluation_search(
+                game, evaluator, simulations=simulations, method=method, device=device
+            ),
             lambda index: PerfectAI(solution, index),
             network=evaluator,
             parallel=parallel,

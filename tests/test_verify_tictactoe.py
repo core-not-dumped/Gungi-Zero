@@ -62,6 +62,7 @@ def test_it_trains_measures_both_seats_and_records_them(tmp_path: Path) -> None:
     assert 0 <= result.agreement <= 1
     assert logger.configuration["variant"]["width"] == 3
     assert logger.configuration["evaluation"] == {
+        "method": "puct",
         "simulations": 50,
         "temperature": 0.0,
         "seeds": [0, 1, 2],
@@ -120,11 +121,34 @@ def test_the_command_reports_the_criterion_in_its_status(
     assert summary["as_first"]["losses"] == losses
 
 
+def test_the_method_reaches_self_play_and_the_evaluation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: dict = {}
+
+    def fake(setup: GameSetup, **options: object) -> Verification:
+        asked["self_play"] = setup.training.self_play
+        asked["fraction"] = setup.initial_start_fraction
+        return Verification(Record(0, 100, 0), Record(0, 100, 0), 0.5, 9, 9)
+
+    monkeypatch.setattr(verify_tictactoe, "verify", fake)
+    assert main(["--checkpoint-dir", str(tmp_path), "--method", "gumbel"]) == 0
+
+    self_play = asked["self_play"]
+    assert self_play.method == "gumbel"
+    # 탐색 횟수는 PUCT 와 같고, 루트 노이즈와 temperature 수는 없다.
+    assert self_play.simulations == SETUPS["tictactoe"].training.self_play.simulations
+    assert (self_play.root_noise, self_play.exploration_moves) == (None, 0)
+    # temperature 대신 일부 대국을 도달 가능한 국면에서 시작한다.
+    assert asked["fraction"] == 0.25
+
+
+@pytest.mark.parametrize("method", ["puct", "gumbel"])
 def test_one_generation_of_the_real_settings_reaches_the_measurement(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    method: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """CI 의 스모크 테스트. 한 세대로는 기준을 바라지 않고, 200판과 진단까지 도는지만 본다."""
-    status = main(["--generations", "1", "--checkpoint-dir", str(tmp_path)])
+    status = main(["--generations", "1", "--checkpoint-dir", str(tmp_path), "--method", method])
 
     summary = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert status == (0 if summary["unbeaten"] else 1)
@@ -133,10 +157,11 @@ def test_one_generation_of_the_real_settings_reaches_the_measurement(
 
 
 @pytest.mark.from_scratch
+@pytest.mark.parametrize("method", ["puct", "gumbel"])
 def test_the_trained_ai_never_loses_to_the_perfect_opponent(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    method: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """2단계 완료 기준: 선수·후수 각 100판(시드 0~99) 무패."""
-    status = main(["--checkpoint-dir", str(tmp_path)])
+    """2단계 완료 기준: 선수·후수 각 100판(시드 0~99) 무패. Gumbel 도 같은 기준이다 (ADR-0009)."""
+    status = main(["--checkpoint-dir", str(tmp_path), "--method", method])
 
     assert status == 0, capsys.readouterr().out.splitlines()[-1]

@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ai.resnet import ResNetConfig
+from ai.self_play import SelfPlayConfig
 from ai.training import TrainingConfig
 from games.base import Game
 from games.mini_gungi import MINI_GUNGI, Gungi, VariantConfig
 from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import SIZE, TicTacToe
 from scripts.shared.hyperparameters import (
+    GUMBEL,
     MINI_GUNGI_EVALUATION_SIMULATIONS,
     MINI_GUNGI_NETWORK,
     MINI_GUNGI_TRAINING,
@@ -43,6 +45,29 @@ class GameSetup:
     initial_start_fraction: float = 1.0
     # 실력을 잴 때의 MCTS 탐색 횟수.
     evaluation_simulations: int = 100
+
+
+# 탐색 방식의 이름 (`CONTEXT.md`). 첫 번째가 기본이다.
+SEARCH_METHODS = ("puct", "gumbel")
+
+
+def with_method(setup: GameSetup, method: str) -> GameSetup:
+    """자가 대국의 탐색 방식만 바꾼 설정. 탐색 횟수와 학습 설정은 그대로다.
+
+    `SETUPS` 의 설정은 모두 PUCT 라 Gumbel 로만 바꾼다. Gumbel 설정을 PUCT 로 돌리면 루트 노이즈와
+    temperature 수를 알 수 없어 `ValueError` 다.
+
+    Gumbel 은 PUCT 고유 값(루트 노이즈, temperature 수) 대신 `GUMBEL` 을 쓴다 (ADR-0009).
+    """
+    if method not in SEARCH_METHODS:
+        raise ValueError(f"모르는 탐색 방식이다: {method!r}")
+    self_play = setup.training.self_play
+    if method == self_play.method:
+        return setup
+    if method == "puct":
+        raise ValueError("PUCT 의 루트 노이즈와 temperature 수는 하이퍼파라미터에서 고른다")
+    gumbel = SelfPlayConfig(self_play.simulations, gumbel=GUMBEL)
+    return replace(setup, training=replace(setup.training, self_play=gumbel))
 
 
 def gungi_variant(config: VariantConfig) -> dict[str, Any]:
