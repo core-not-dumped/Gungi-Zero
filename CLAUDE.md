@@ -20,7 +20,7 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 ### 나노 군의 풀이
 
 - `uv run python -m scripts.solve_nano` — 나노 군의를 풀어 `solutions/` 에 저장한다(git 제외). 룰 엔진이나 solver 를 바꾸면 다시 만든다.
-- `uv run python -m scripts.verify_nano --device cuda` — 나노 군의로 학습해 시험 판을 잰다(wandb 기록). 2026-11-28 에 시작 배치를 바꿔 새 배치의 결과는 아직 없다. 이전 배치의 결과는 `docs/nano-verification-report.md`.
+- `uv run python -m scripts.verify_nano --device cuda` — 나노 군의로 학습해 시험 판을 잰다(wandb 기록). 새 배치(2026-11-28)의 최고 결과는 `nano-long` 660세대의 197/200(탐색 800)이고, 결과는 모두 `docs/nano-verification-report.md` 에 있다.
 - `uv run python -m scripts.optimize --trials 100` — Optuna 로 하이퍼파라미터를 찾는다. 여러 터미널에서 같은 명령을 띄우면 `optuna/` 의 study 를 나눠 한다. `--report` 는 상위 시도를 찍는다. 시도마다 계산량(`--budget`)을 맞추고 점수는 연습용 판이다.
 - `uv run wandb sweep sweeps/nano-wide.yaml` 뒤 `uv run wandb agent <ID>` — 튜닝 실험을 차례로 돌린다(`scripts.tune`). 채점은 시험 판이 아니라 연습용 판이다. 시험 판 점수로 설정을 고르지 않는다.
 - `uv run python -m scripts.grade --checkpoint <파일>…` — 저장한 세대를 빠르게 채점한다(나노는 시험 판, 그 밖의 게임은 랜덤 AI·기준 세대와의 대국). `--game mini-gungi` 로 게임을 고른다.
@@ -70,10 +70,12 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 - 1.5. pygame 대국 화면 — 완료 (사람이 직접 두어 규칙 해석 확인)
 2. AlphaZero 구현 + 틱택토 검증 — 완료
 - 2.5. **나노 군의 검증** ← 현재 — 나노 군의(`docs/nano-state-space.md`)를 완전 탐색으로 풀고 그 답에 대어, 5×5 에 연산을 쓰기 전에 탑·단수 제약·쌓기 인코딩의 버그를 잡는다. 미니 군의와 같은 엔진·같은 인코딩 방식이며 크기는 판을 따른다. 槍 은 여기서 검증되지 않는다.
-3. **미니 군의 학습** — 랜덤 AI 상대 승률 90% 이상, 세대별 Elo 상승, 탐색 AI 상대 Elo 측정
-4. **속도 개선** — 여러 판 동시 진행 + 신경망 배치 추론. 반복 검사가 느리면 증분 Zobrist 해시
-5. **Gumbel AlphaZero** — 적은 탐색 횟수에서 AlphaZero 와 비교
+3. **속도 개선** — 두는 수를 바꾸지 않는 변경만 넣는다 (ADR-0008). 동시 진행·배치 추론·답 기억·CUDA graph·룰 결과 기억은 2.5단계 중에 앞당겨 넣었다. 남은 것: 측정 명령, 작업자 프로세스, 반복 횟수를 이어서 세기(증분 해시), `encode` 개선, MCTS 트리 배열화, conv-BN 합치기, `torch.jit`, 학습 쪽, 가변 Position. 측정해 효과가 흔들림 안이면 넣지 않는다. 측정은 컴퓨터를 비워 두고 세 번 중 가장 빠른 값이다. 그 뒤에도 룰 엔진(또는 룰 + 트리)이 자가 대국 시간의 30% 를 넘으면 Rust 엔진을 만든다 — `engine/` 순수 Python 원칙의 예외라 그때 ADR 을 쓴다
+4. **Gumbel AlphaZero** — 적은 탐색 횟수에서 AlphaZero 와 비교
+5. **미니 군의 학습** — 랜덤 AI 상대 승률 90% 이상, 세대별 Elo 상승, 탐색 AI 상대 Elo 측정
 6. (선택) **9×9 입문 룰** 구현 및 학습
+
+2026-11-29 에 순서를 바꿨다. 미니 군의 학습(이전 3단계)을 속도 개선(이전 4단계)과 Gumbel(이전 5단계) 뒤로 미뤘다. 이 날짜 전의 ADR·`.scratch` 티켓·리뷰에 나오는 3~5단계는 이전 번호다.
 
 ## 평가
 

@@ -150,7 +150,7 @@ NANO_GUNGI_TRAINING = TrainingConfig(
     cuda_graph=True,
 )
 
-# 미니 군의. **처음 값이고 학습해 본 적이 없다** (3단계에서 다시 본다). 구조와 학습 양은 나노 군의의
+# 미니 군의. **처음 값이고 학습해 본 적이 없다** (5단계에서 다시 본다). 구조와 학습 양은 나노 군의의
 # 것을 그대로 두었다. 초기 국면에서만 시작한다 — 상태를 모두 돌 수 없다.
 MINI_GUNGI_SELF_PLAY = SelfPlayConfig(
     simulations=100,
