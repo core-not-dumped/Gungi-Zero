@@ -14,7 +14,7 @@ from ai.logger import Logger, MemoryLogger
 from ai.resnet import ResNet
 from ai.training import seed_everything, train
 from scripts.shared.loggers import PrintingLogger
-from scripts.shared.self_play_starts import mixed_starts
+from scripts.shared.self_play_starts import self_play_start
 from scripts.shared.setups import GameSetup
 
 CHECKPOINT_ROOT = Path("checkpoints")
@@ -62,13 +62,12 @@ def run(
         "network": asdict(setup.network),
         "training": asdict(setup.training),
         # 나머지 비율은 도달 가능하고 끝나지 않은 상태에서 균등하게 뽑는다.
-        "self_play_start": {"initial_fraction": setup.initial_start_fraction},
+        "self_play_start": _start_settings(setup),
     }
     logger.config({**settings, "resumed": True} if resume else settings)
     seed_everything(seed)
     network = ResNet(setup.game.tensor_shape, setup.game.action_space_size, setup.network)
-    fraction = setup.initial_start_fraction
-    start_position = None if fraction == 1 else mixed_starts(setup.game, initial_fraction=fraction)
+    start_position = self_play_start(setup)
     train(
         setup.game,
         network,
@@ -85,6 +84,14 @@ def run(
         logger_run_id=logger_run_id,
     )
     return network
+
+
+def _start_settings(setup: GameSetup) -> dict[str, Any]:
+    """자가 대국 시작 판의 규칙. 무작위로 걷는 게임만 수의 범위가 붙는다."""
+    settings: dict[str, Any] = {"initial_fraction": setup.initial_start_fraction}
+    if setup.start_walk_plies is not None:
+        settings["walk_plies"] = list(setup.start_walk_plies)
+    return settings
 
 
 def new_checkpoint_dir(game: str, seed: int) -> Path:

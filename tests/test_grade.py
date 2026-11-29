@@ -154,3 +154,24 @@ def test_games_with_a_perfect_opponent_have_no_search_ai(game: str, tmp_path: Pa
 
     with pytest.raises(SystemExit):
         grade.main(["--game", game, "--checkpoint", str(file), "--search-depths", "1"])
+
+
+def test_the_reference_can_search_with_another_method(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = save_network("mini-gungi", tmp_path / "generation-0001.pt", 1)
+    second = save_network("mini-gungi", tmp_path / "generation-0002.pt", 2)
+    methods: list[str] = []
+    real = grade.checkpoint_player
+
+    def spy(setup: Any, path: Path, **options: Any) -> Any:
+        methods.append(options["method"])
+        return real(setup, path, **options)
+
+    monkeypatch.setattr(grade, "openings_for", two_openings)
+    monkeypatch.setattr(grade, "checkpoint_player", spy)
+    arguments = ["--game", "mini-gungi", "--checkpoint", str(second), "--opponent", str(first)]
+    arguments += ["--method", "gumbel", "--opponent-method", "puct", "--openings", "1"]
+
+    assert grade.main([*arguments, "--simulations", "2", "--device", "cpu"]) == 0
+    assert sorted(methods) == ["gumbel", "puct"]

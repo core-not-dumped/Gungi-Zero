@@ -2,8 +2,12 @@
 
 uv run python -m scripts.train --game tictactoe --generations 1
 uv run python -m scripts.train --game mini-gungi --generations 500 --device cuda --wandb online
+uv run python -m scripts.train --game mini-gungi --method gumbel --generations 50 --device cuda
 uv run python -m scripts.train --game mini-gungi --generations 800 --device cuda --wandb online \
     --checkpoint-dir <폴더> --resume
+
+`--method gumbel` 은 자가 대국을 Gumbel 로 바꾼다(`scripts.shared.setups.with_method`). 미니 군의는
+시작 판도 함께 섞는다(ADR-0010).
 
 `--wandb` 가 `disabled`(기본)면 메모리 로거이고, 끝나면 설정 한 줄과 세대마다 한 줄을 JSON 으로
 찍는다. 그 밖에는 세대마다 바로 찍고 wandb 에도 적는다.
@@ -23,7 +27,7 @@ from pathlib import Path
 from ai.logger import Logger, MemoryLogger
 from ai.training import ResumeError
 from scripts.shared.loggers import PrintingLogger, TeeLogger, WandbLogger, start_training_wandb
-from scripts.shared.setups import SETUPS
+from scripts.shared.setups import SEARCH_METHODS, SETUPS, with_method
 from scripts.shared.training import (
     CHECKPOINT_ROOT,
     RESUME_HELP,
@@ -45,6 +49,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help=f"기본은 {CHECKPOINT_ROOT}/ 아래에 학습마다 새로 만든다",
     )
+    parser.add_argument(
+        "--method", choices=SEARCH_METHODS, default=SEARCH_METHODS[0], help="자가 대국 탐색 방식"
+    )
     parser.add_argument("--resume", action="store_true", help=RESUME_HELP)
     parser.add_argument("--wandb", choices=("online", "offline", "disabled"), default="disabled")
     args = parser.parse_args(argv)
@@ -63,7 +70,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             wandb_run = start_training_wandb(args.wandb, "train", resume_from=resume_from)
             logger = TeeLogger(PrintingLogger(), WandbLogger(wandb_run))
         run(
-            SETUPS[args.game],
+            with_method(SETUPS[args.game], args.method),
             logger=logger,
             generations=args.generations,
             checkpoint_dir=directory,

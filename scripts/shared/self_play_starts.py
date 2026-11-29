@@ -7,9 +7,9 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Hashable
 from functools import lru_cache
-from typing import cast
+from typing import Any, cast
 
 from eval.reachable import reachable_positions
 from games.base import Game, MoveT, PositionT
@@ -40,3 +40,55 @@ def mixed_starts(
         return rng.choice(unfinished)
 
     return choose
+
+
+def random_walk_starts(
+    game: Game[PositionT, MoveT],
+    *,
+    initial_fraction: float,
+    plies: tuple[int, int],
+    exclude: Collection[Hashable] = (),
+) -> Callable[[random.Random], PositionT]:
+    """`initial_fraction` 의 확률로 초기 국면을, 아니면 초기 국면에서 `plies` 범위의 수만큼 무작위로
+    둔 판을 고르는 함수. 끝난 판과 `board_key` 가 `exclude` 에 있는 판은 다시 뽑는다. 상태를 다 돌지
+    않아 미니 군의처럼 큰 게임에 쓴다. 0수를 둔 판은 초기 국면이다."""
+    initial = game.initial_position()
+
+    def walk(rng: random.Random) -> PositionT:
+        while True:
+            position = initial
+            for _ in range(rng.randint(*plies)):
+                if game.outcome(position) is not None:
+                    break
+                position = game.apply_move(position, rng.choice(game.legal_moves(position)))
+            if game.outcome(position) is None and game.board_key(position) not in exclude:
+                return position
+
+    def choose(rng: random.Random) -> PositionT:
+        if rng.random() < initial_fraction:
+            return initial
+        return walk(rng)
+
+    return choose
+
+
+def self_play_start(setup: Any) -> Callable[[random.Random], Any] | None:
+    """`setup`(`scripts.shared.setups.GameSetup`)의 자가 대국 시작 판 규칙. 초기 국면만이면 `None`.
+
+    무작위로 걷는 게임은 시험 시작 판(ADR-0010)과 같은 판을 뺀다 — 완료를 판정하는 판을 학습에서
+    미리 겪지 않게 한다.
+    """
+    fraction = setup.initial_start_fraction
+    if fraction == 1:
+        return None
+    if setup.start_walk_plies is None:
+        return mixed_starts(setup.game, initial_fraction=fraction)
+    # 시작 판 묶음은 게임 설정을 쓰므로 여기서 읽는다.
+    from scripts.shared.openings import OPENING_SET_GAMES, TEST_OPENINGS, opening_set
+
+    exclude: set[Hashable] = set()
+    if setup.name in OPENING_SET_GAMES:
+        exclude = {setup.game.board_key(p) for p in opening_set(setup, TEST_OPENINGS)}
+    return random_walk_starts(
+        setup.game, initial_fraction=fraction, plies=setup.start_walk_plies, exclude=exclude
+    )

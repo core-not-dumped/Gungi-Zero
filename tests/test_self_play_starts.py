@@ -72,3 +72,64 @@ def test_the_states_are_walked_once_for_the_same_game(monkeypatch: pytest.Monkey
     assert len(walks) == 1
     assert first(random.Random(1)) == mixed_starts(game, initial_fraction=0.0)(random.Random(1))
     assert second(random.Random(1)) is not None
+
+
+def test_random_walk_starts_mix_the_initial_position_with_short_walks() -> None:
+    from games.tictactoe import TicTacToe
+    from scripts.shared.self_play_starts import random_walk_starts
+
+    game = TicTacToe()
+    choose = random_walk_starts(game, initial_fraction=0.25, plies=(0, 3))
+    rng = random.Random(0)
+    starts = [choose(rng) for _ in range(400)]
+
+    assert all(game.outcome(position) is None for position in starts)
+    assert {position.ply for position in starts} == {0, 1, 2, 3}
+    initial = sum(position == game.initial_position() for position in starts)
+    # 25% 는 초기 국면이고, 걸은 판 가운데 0수인 것도 초기 국면이다.
+    assert 100 < initial < 200
+
+
+def test_random_walk_starts_redraw_excluded_boards() -> None:
+    from games.tictactoe import TicTacToe
+    from scripts.shared.self_play_starts import random_walk_starts
+
+    game = TicTacToe()
+    start = game.initial_position()
+    first_moves = [game.apply_move(start, move) for move in game.legal_moves(start)]
+    excluded = {game.board_key(position) for position in first_moves[1:]}
+    choose = random_walk_starts(game, initial_fraction=0.0, plies=(1, 1), exclude=excluded)
+    rng = random.Random(0)
+
+    assert {game.board_key(choose(rng)) for _ in range(50)} == {game.board_key(first_moves[0])}
+
+
+def test_gumbel_on_mini_mixes_its_starts_and_puct_does_not() -> None:
+    from scripts.shared.setups import SETUPS, with_method
+
+    mini = SETUPS["mini-gungi"]
+    gumbel = with_method(mini, "gumbel")
+
+    assert (mini.initial_start_fraction, mini.start_walk_plies) == (1.0, None)
+    assert (gumbel.initial_start_fraction, gumbel.start_walk_plies) == (0.25, (0, 8))
+    # 나노와 틱택토의 시작 규칙은 방식으로 바뀌지 않는다.
+    for name in ("nano-gungi", "tictactoe"):
+        setup = SETUPS[name]
+        assert with_method(setup, "gumbel").initial_start_fraction == setup.initial_start_fraction
+
+
+def test_the_mini_gumbel_starts_avoid_the_test_openings() -> None:
+    from scripts.shared.openings import TEST_OPENINGS, opening_set
+    from scripts.shared.self_play_starts import self_play_start
+    from scripts.shared.setups import SETUPS, with_method
+
+    setup = with_method(SETUPS["mini-gungi"], "gumbel")
+    choose = self_play_start(setup)
+    assert choose is not None
+    tests = {setup.game.board_key(position) for position in opening_set(setup, TEST_OPENINGS)}
+    rng = random.Random(0)
+
+    starts = [choose(rng) for _ in range(300)]
+
+    assert not {setup.game.board_key(position) for position in starts} & tests
+    assert max(position.ply for position in starts) <= 8

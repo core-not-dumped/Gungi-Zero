@@ -192,3 +192,14 @@ def test_the_device_and_the_generations_may_change_when_resuming() -> None:
 
     assert config_hash(settings) == config_hash({**settings, "generations": 9, "device": "cuda"})
     assert config_hash(settings) != config_hash({**settings, "seed": 1})
+
+
+def test_the_command_trains_with_the_chosen_method(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(SETUPS, "tictactoe", small("tictactoe"))
+
+    assert main(["--checkpoint-dir", str(tmp_path), "--method", "gumbel"]) == 0
+
+    config = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert config["training"]["self_play"]["gumbel"] is not None

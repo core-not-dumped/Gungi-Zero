@@ -82,6 +82,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--openings", type=int, default=20, help="풀이가 없는 게임의 시작 판 수")
     parser.add_argument("--opponent", type=Path, help="풀이가 없는 게임에서 함께 둘 기준 세대")
     parser.add_argument(
+        "--opponent-method",
+        choices=SEARCH_METHODS,
+        help="기준 세대의 평가 탐색 방식. 기본은 --method 와 같다 (미니의 방식 확인, ADR-0010)",
+    )
+    parser.add_argument(
         "--search-depths",
         type=int,
         nargs="+",
@@ -110,10 +115,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if missing:
         parser.error(f"체크포인트가 없다: {missing}")
 
-    def player_of(file: Path) -> Player:
-        ai = checkpoint_player(
-            setup, file, simulations=simulations, device=device, method=args.method
-        )
+    def player_of(file: Path, method: str) -> Player:
+        ai = checkpoint_player(setup, file, simulations=simulations, device=device, method=method)
         return lambda index: ai
 
     def search_of(depth: int) -> Player:
@@ -131,7 +134,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             for depth in args.search_depths:
                 opponents.append((search_name(depth), search_of(depth)))
             if args.opponent:
-                opponents.append((str(args.opponent), player_of(args.opponent)))
+                opponent_method = args.opponent_method or args.method
+                opponents.append((str(args.opponent), player_of(args.opponent, opponent_method)))
             grade = grade_matches(setup, args.openings, opponents, args.opening_set)
     except (OSError, ValueError) as error:
         parser.error(str(error))
@@ -142,7 +146,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "checkpoint": str(file),
             "simulations": simulations,
             "method": args.method,
-            **(grade_trial_file(file) if solved else grade(player_of(file))),
+            **(grade_trial_file(file) if solved else grade(player_of(file, args.method))),
         }
         print(json.dumps(result, ensure_ascii=False), flush=True)
     return 0

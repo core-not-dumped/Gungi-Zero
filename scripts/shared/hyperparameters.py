@@ -205,3 +205,8 @@ MINI_GUNGI_TRAINING = TrainingConfig(
     self_play_workers=4,
 )
 MINI_GUNGI_EVALUATION_SIMULATIONS = 100
+# Gumbel 로 학습할 때의 자가 대국 시작 (ADR-0010, 틱택토의 교훈). 25% 는 초기 국면, 나머지는 초기
+# 국면에서 0~8수를 무작위로 둔 판이다. 시험 시작 판과 `board_key` 가 같거나 끝난 판은 다시 뽑는다.
+# PUCT 는 초기 국면에서만 시작한다 — 노이즈와 temperature 가 탐험을 맡는다.
+MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION = 0.25
+MINI_GUNGI_GUMBEL_START_PLIES = (0, 8)

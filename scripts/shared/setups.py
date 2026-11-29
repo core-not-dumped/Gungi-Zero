@@ -16,6 +16,8 @@ from games.tictactoe import SIZE, TicTacToe
 from scripts.shared.hyperparameters import (
     GUMBEL,
     MINI_GUNGI_EVALUATION_SIMULATIONS,
+    MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION,
+    MINI_GUNGI_GUMBEL_START_PLIES,
     MINI_GUNGI_NETWORK,
     MINI_GUNGI_TRAINING,
     NANO_GUNGI_EVALUATION_SIMULATIONS,
@@ -45,7 +47,16 @@ class GameSetup:
     initial_start_fraction: float = 1.0
     # 실력을 잴 때의 MCTS 탐색 횟수.
     evaluation_simulations: int = 100
+    # 있으면 초기 국면이 아닌 판은 상태를 모두 돌지 않고, 초기 국면에서 이 범위의 수만큼 무작위로
+    # 둔 판이다 (`random_walk_starts`). 상태를 다 돌 수 없는 게임(미니 군의)에 쓴다.
+    start_walk_plies: tuple[int, int] | None = None
 
+
+# Gumbel 로 바꿀 때 자가 대국의 시작 판 규칙을 함께 바꾸는 게임: (초기 국면의 비율, 무작위로 두는
+# 수의 범위). 틱택토는 `scripts.verify_tictactoe` 가 따로 고른다.
+GUMBEL_STARTS: dict[str, tuple[float, tuple[int, int]]] = {
+    "mini-gungi": (MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION, MINI_GUNGI_GUMBEL_START_PLIES),
+}
 
 # 탐색 방식의 이름 (`CONTEXT.md`). 첫 번째가 기본이다.
 SEARCH_METHODS = ("puct", "gumbel")
@@ -67,7 +78,12 @@ def with_method(setup: GameSetup, method: str) -> GameSetup:
     if method == "puct":
         raise ValueError("PUCT 의 루트 노이즈와 temperature 수는 하이퍼파라미터에서 고른다")
     gumbel = SelfPlayConfig(self_play.simulations, gumbel=GUMBEL)
-    return replace(setup, training=replace(setup.training, self_play=gumbel))
+    setup = replace(setup, training=replace(setup.training, self_play=gumbel))
+    # temperature 가 없어 드문 국면을 겪지 못하므로 시작 판을 섞는 게임 (ADR-0010).
+    if setup.name in GUMBEL_STARTS:
+        fraction, plies = GUMBEL_STARTS[setup.name]
+        setup = replace(setup, initial_start_fraction=fraction, start_walk_plies=plies)
+    return setup
 
 
 def gungi_variant(config: VariantConfig) -> dict[str, Any]:

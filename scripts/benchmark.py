@@ -39,7 +39,7 @@ from ai.checkpoint import load_network
 from ai.resnet import ResNet
 from ai.training import TrainingConfig, draw_games, seed_everything, train_steps
 from ai.workers import SelfPlayWorkers
-from scripts.shared.self_play_starts import mixed_starts
+from scripts.shared.self_play_starts import self_play_start
 from scripts.shared.setups import SEARCH_METHODS, SETUPS, GameSetup, with_method
 
 GAMES = ("nano-gungi", "mini-gungi")
@@ -91,8 +91,7 @@ def prepare(
         seed_everything(NETWORK_SEED)
         network = ResNet(setup.game.tensor_shape, setup.game.action_space_size, setup.network)
     network.to(device).eval()
-    fraction = setup.initial_start_fraction
-    start = None if fraction == 1 else mixed_starts(setup.game, initial_fraction=fraction)
+    start = self_play_start(setup)
     count = episodes or config.episodes_per_generation
     games = draw_games(random.Random(GAMES_SEED), count, start)
     return Bench(setup, network, replace(config, episodes_per_generation=count), games)
