@@ -109,12 +109,28 @@ ELO_ANCHORED_EVERY = 10
 # 대진마다 더하는 가상의 무승부 수.
 ELO_PRIOR_DRAWS = 1.0
 
-# 대국 화면의 난이도 단계(`scripts.make_levels`). 단계 사이의 점수 간격.
-LEVEL_STEP = 200.0
-# 가장 강한 세대에 섞어 보는 무작위 수의 확률.
-LEVEL_RANDOM_PROBABILITIES = tuple(percent / 100 for percent in range(5, 100, 5))
-# 섞은 후보의 점수를 재는 상대의 저장 순번. 랜덤 AI 와 가장 강한 세대도 함께 둔다.
+# 대국 화면의 난이도 단계(`scripts.make_levels`). 맨 위 단계는 완벽한 상대(풀이가 있는 게임),
+# 없으면 가장 강한 세대다. 그 아래 단계의 목표 점수와 허용 오차. 맨 위보다 `LEVEL_TOP_MARGIN`
+# 이상 낮게 깎는다.
+LEVEL_TARGETS = (600.0, 700.0, 800.0, 900.0)
+LEVEL_TOLERANCE = 20.0
+LEVEL_TOP_MARGIN = 20.0
+# 아래 단계는 기반 세대를 `LEVEL_BASE_SIMULATIONS` 번 탐색하게 하고, 어떤 확률로 1위 수 대신
+# 방문 수 2위부터 `1 + 후보 수` 위까지의 수를 두게 해 약하게 한다. 방문 비율이 문턱보다 적은 수는
+# 두지 않는다. 나노 군의에서 32번 탐색은 완벽한 상대와 거의 비긴다(2026-11-29).
+LEVEL_BASE_SIMULATIONS = 32
+# `(후보 수, 방문 비율 문턱)`. 앞의 것이 그럴듯하게 진다. 좁은 것(2·3위)은 늘 두어도 맨 위보다
+# 약 90점만 낮아(2026-11-29) 더 낮은 목표는 넓은 것으로 맞춘다.
+LEVEL_WIDTHS = ((2, 0.1), (4, 0.03))
+# 기반 세대: 점수가 가장 높은 세대와 이 저장 순번의 이른 세대. 앞의 것을 먼저 쓴다.
+LEVEL_BASES = (1,)
+# 처음 재 보는 확률. 목표 점수에 오차 안으로 맞지 않으면 사이를 어림해 몇 번 더 잰다.
+LEVEL_PROBABILITIES = (0.25, 0.5, 0.75, 1.0)
+LEVEL_REFINE_ROUNDS = 4
+# 맨 위 단계의 점수를 재는 상대의 저장 순번. 랜덤 AI 와 가장 강한 세대도 함께 둔다.
 LEVEL_OPPONENTS = (1, 5)
+# 대국 화면의 AI 추천수(`scripts.shared.levels.advisor`)의 탐색 횟수. CPU 에서 한 번에 1초 안쪽.
+ADVICE_SIMULATIONS = 200
 
 NANO_GUNGI_NETWORK = ResNetConfig(blocks=4, channels=64)
 # 자가 대국과 학습의 값은 Optuna study `nano-optuna`(`scripts.optimize`, 계산량 4M, 학습 시드 0)의

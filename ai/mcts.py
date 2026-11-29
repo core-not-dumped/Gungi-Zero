@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 import random
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Generic
 
@@ -214,3 +214,46 @@ class MCTSAI(Generic[PositionT, MoveT]):
 
     def choose(self, position: PositionT) -> MoveT:
         return self._mcts.search(position).select_move(self._temperature, self._rng)
+
+
+class RunnerUpAI(Generic[PositionT, MoveT]):
+    """가장 많이 방문한 수 대신 가끔 그다음 수를 두는, 일부러 약하게 한 AI.
+
+    `probability` 의 확률로 방문 수 2위부터 `1 + runner_ups` 위까지의 수 중 하나를 방문 수에
+    비례해 고른다. 방문 비율이 `min_share` 보다 적은 수는 빼고, 남는 수가 없으면 1위 수를 둔다.
+    탐색이 진지하게 본 수 중에서만 놓치므로 무작위 수를 섞는 것보다 그럴듯하게 진다.
+
+    `search` 는 국면의 탐색 결과다. 같은 국면을 여러 번 물으면 기억해 두는 쪽이 빠르다.
+    """
+
+    def __init__(
+        self,
+        search: Callable[[PositionT], SearchResult[MoveT]],
+        probability: float,
+        *,
+        runner_ups: int = 2,
+        min_share: float = 0.1,
+        seed: int | None = None,
+    ) -> None:
+        if not 0 <= probability <= 1:
+            raise ValueError(f"확률은 0 과 1 사이다: {probability}")
+        self._search = search
+        self._probability = probability
+        self._runner_ups = runner_ups
+        self._min_share = min_share
+        self._rng = random.Random(seed)
+
+    def choose(self, position: PositionT) -> MoveT:
+        result = self._search(position)
+        total = sum(result.visits)
+        ranked = sorted(zip(result.visits, result.moves, strict=True), key=lambda pair: -pair[0])
+        others = [
+            (visits, move)
+            for visits, move in ranked[1 : 1 + self._runner_ups]
+            if visits >= self._min_share * total
+        ]
+        if others and self._rng.random() < self._probability:
+            return self._rng.choices(
+                [move for _, move in others], weights=[visits for visits, _ in others]
+            )[0]
+        return ranked[0][1]

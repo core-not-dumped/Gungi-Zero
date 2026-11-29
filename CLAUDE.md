@@ -25,7 +25,8 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 - `uv run wandb sweep sweeps/nano-wide.yaml` 뒤 `uv run wandb agent <ID>` — 튜닝 실험을 차례로 돌린다(`scripts.tune`). 채점은 시험 판이 아니라 연습용 판이다. 시험 판 점수로 설정을 고르지 않는다.
 - `uv run python -m scripts.grade --checkpoint <파일>…` — 저장한 세대를 빠르게 채점한다(나노는 시험 판, 그 밖의 게임은 랜덤 AI·기준 세대와의 대국). `--game mini-gungi` 로 게임을 고른다.
 - `uv run python -m scripts.rate --checkpoint-dir <폴더> > <기록>` — 저장한 세대마다 Elo(랜덤 AI 0점)를 매겨 wandb 의 새 run 에 적는다. `--game` 으로 게임을 고른다. 나노의 시작 판은 시험 판이라 풀이가 있어야 하고, 그 밖은 3수 안에 승패가 강제되지 않는 판이다. 이 대진 안의 상대값이라 완료 기준을 대신하지 않는다.
-- `uv run python -m scripts.make_levels --elo-log <기록>` — 200 Elo 간격의 난이도 단계를 `levels/` 에 저장한다(git 제외). 있으면 `scripts.play` 의 나노 군의에서 고를 수 있다.
+- `uv run python -m scripts.make_levels --elo-log <기록> --device cpu --workers 16` — Elo 600·700·800·900(±20, 맨 위보다 낮게 깎는다)과 맨 위 단계를 `levels/` 에 저장한다(git 제외). 맨 위는 풀이가 있으면 완벽한 상대, 없으면 가장 강한 세대다. 아래 단계는 가장 강한 세대나 이른 세대(탐색 32번)가 1위 수 대신 2·3위 수(방문 비율 10% 이상), 모자라면 2~5위 수(3% 이상)를 두는 확률을 맞춘다. 쓰인 가중치는 `levels/<게임>/` 에 복사한다. 있으면 `scripts.play` 에서 고를 수 있다.
+- `uv run python -m scripts.make_puzzles` — 풀이에서 둘 차례인 쪽이 반드시 이기는 판(2수 이상)을 이기는 수를 찾기 어려운 정도로 초급·중급·고급 50판씩 뽑아 `puzzles/` 에 저장한다(git 제외, 약 3분). 있으면 `scripts.play` 의 나노 군의에서 "묘수풀이" 로 풀 수 있고 상대는 난이도 단계에서 고른다. 룰 엔진이나 풀이를 바꾸면 다시 만든다.
 - 시작 국면의 이론값은 **무승부** 이고 지지 않는 첫 수는 `c2-c1^` 하나다. 그래도 검증은 시작 국면이 아니라 시험 판으로 하고, 자가 대국도 도달 가능한 여러 판에서 시작한다.
 - `uv run python -m scripts.nano_trials` — 풀이에서 시험 판을 뽑아 층마다의 개수와 지문을 찍는다. 층·개수·시드를 바꾸면 ADR 을 고친다.
 - `engine/`, `games/mini_gungi.py`·`nano_gungi.py`, `eval/`(solver·완벽한 상대·시험 판), `scripts/solve_nano.py`·`nano_trials.py`·`shared/solution.py`·`shared/trials.py` 를 바꾸면 `-m from_scratch` 를 다시 돌린다. CI 는 나노 군의를 풀지 않는다.

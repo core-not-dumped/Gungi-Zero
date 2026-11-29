@@ -14,3 +14,5 @@ wandb/
 levels/
 # Optuna study 의 저장 파일
 optuna/
+# make_puzzles 가 만드는 묘수풀이
+puzzles/

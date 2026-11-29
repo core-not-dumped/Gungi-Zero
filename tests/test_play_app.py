@@ -8,7 +8,16 @@ import pytest
 from games.base import Player
 from games.mini_gungi import Gungi
 from scripts.play import OPPONENT_NAME, VARIANTS, random_opponent
-from ui.app import LOG_LINES, OPPONENT_DELAY_MS, WINDOW_SIZE, App
+from ui.app import (
+    FONT_NAMES,
+    LOG_LINES,
+    OPPONENT_DELAY_MS,
+    PANEL_LEFT,
+    WINDOW_SIZE,
+    App,
+    Puzzle,
+    PuzzleBook,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -223,7 +232,7 @@ def test_every_screen_draws(variant: str) -> None:
         assert pygame.Rect((0, 0), WINDOW_SIZE).contains(button.rect)
 
 
-def levelled_app(chosen: list[str]) -> App:
+def levelled_app(chosen: list[str], puzzles: dict | None = None) -> App:
     def factory(name: str):
         def make(game: Gungi, seed: int):
             chosen.append(name)
@@ -233,7 +242,7 @@ def levelled_app(chosen: list[str]) -> App:
 
     names = ("랜덤 AI", "Elo 210", "Elo 405")
     levels = {VARIANTS[0][0]: [(name, factory(name)) for name in names]}
-    return App(VARIANTS, OPPONENT_NAME, random_opponent, levels)
+    return App(VARIANTS, OPPONENT_NAME, random_opponent, levels, puzzles)
 
 
 def test_a_variant_with_levels_starts_at_the_weakest_and_can_be_made_stronger() -> None:
@@ -275,4 +284,218 @@ def test_levels_are_not_offered_between_two_people() -> None:
     app = levelled_app([])
     press(app, "사람")
     assert "강하게" not in labels(app)
+    draw(app)
+
+
+# 묘수풀이: 두 판. 각 판에서 ▲大 로 ▽帥 를 잡으면 이긴다.
+PUZZLE_BOARDS = (
+    """\
+     a       b       c
+ 4   .      ▽帥      .
+ 3  ▲大      .       .
+ 2   .       .       .
+ 1   .      ▲帥      .
+차례: ▲   ply: 4
+""",
+    """\
+     a       b       c
+ 4   .      ▽帥      .
+ 3   .       .      ▲大
+ 2   .       .       .
+ 1   .      ▲帥      .
+차례: ▲   ply: 4
+""",
+)
+
+
+def advise(position) -> list:
+    """가짜 추천수: 합법수 앞의 셋에 50·30·20%."""
+    moves = VARIANTS[0][1].legal_moves(position)[:3]
+    return list(zip(moves, (0.5, 0.3, 0.2), strict=False))
+
+
+def puzzle_app(chosen: list[str] | None = None) -> App:
+    game = VARIANTS[0][1]
+    starts = [game.parse(board) for board in PUZZLE_BOARDS]
+    book = PuzzleBook((("초급", tuple(Puzzle(start, 1) for start in starts)), ("중급", ())))
+    return levelled_app(chosen if chosen is not None else [], {VARIANTS[0][0]: book})
+
+
+def start_puzzle(app: App) -> None:
+    press(app, "묘수풀이")
+    press(app, "풀기 시작")
+
+
+def test_puzzles_are_offered_only_where_there_are_puzzles() -> None:
+    assert "묘수풀이" not in labels(new_app())
+    app = puzzle_app()
+    assert "묘수풀이" in labels(app)
+    press(app, VARIANTS[1][0])
+    assert "묘수풀이" not in labels(app)
+
+
+def test_a_puzzle_starts_at_its_position_with_the_person_to_move() -> None:
+    app = puzzle_app()
+    press(app, "묘수풀이")
+    # 판이 없는 급수는 고를 수 없다.
+    assert "초급" in labels(app) and "중급" not in labels(app)
+    assert app.puzzle_title() == "초급 1/2"
+    press(app, "+")
+    assert app.puzzle_title() == "초급 2/2"
+    press(app, "풀기 시작")
+
+    assert app.session is not None
+    assert app.session.position == VARIANTS[0][1].parse(PUZZLE_BOARDS[1])
+    assert not app.session.opponent_to_move
+
+
+def test_the_opponent_of_a_puzzle_is_the_chosen_level() -> None:
+    chosen: list[str] = []
+    app = puzzle_app(chosen)
+    press(app, "묘수풀이")
+    press(app, "강하게")
+    press(app, "풀기 시작")
+
+    assert chosen == ["Elo 210"]
+
+
+def test_the_winning_move_solves_the_puzzle() -> None:
+    app = puzzle_app()
+    start_puzzle(app)
+
+    click_square(app, "a3")
+    click_square(app, "b4")
+
+    assert app.result_text() == "성공!"
+
+
+def test_a_wrong_move_keeps_the_puzzle_going_and_it_can_be_retried() -> None:
+    app = puzzle_app()
+    start_puzzle(app)
+
+    click_square(app, "b1")
+    click_square(app, "a1")
+    assert app.result_text() is None
+    draw(app)
+
+    press(app, "다시 풀기")
+    assert app.session is not None
+    assert app.session.position == VARIANTS[0][1].parse(PUZZLE_BOARDS[0])
+    assert app.session.human_moves == 0
+    assert app._moves_text(app.session) == "내가 둔 수: 0 / 1수"
+
+
+def advised_app() -> App:
+    return App(VARIANTS, OPPONENT_NAME, random_opponent, advisors={VARIANTS[0][0]: advise})
+
+
+def test_ai_advice_is_shown_on_the_persons_turn_until_a_move_is_played() -> None:
+    app = advised_app()
+    press(app, "대국 시작")
+    assert app.session is not None
+    position = app.session.position
+
+    press(app, "AI 추천수")
+    assert [share for _, share in app.advice] == [0.5, 0.3, 0.2]
+    assert list(app.advice) == advise(position)
+    draw(app)
+
+    move = app.advice[0][0]
+    app.click(app.square_rect(move.source).center)
+    app.click(app.square_rect(move.target).center)
+    if app.session.choosing is not None:
+        press(app, "잡기")
+    assert app.advice == ()
+    # 상대 차례에는 물을 수 없다.
+    assert "AI 추천수" not in labels(app)
+
+
+def test_ai_advice_is_offered_between_two_people_and_in_puzzles() -> None:
+    app = advised_app()
+    press(app, "사람")
+    press(app, "대국 시작")
+    assert "AI 추천수" in labels(app)
+
+    book = PuzzleBook((("초급", (Puzzle(VARIANTS[0][1].parse(PUZZLE_BOARDS[0]), 1),)),))
+    app = App(
+        VARIANTS,
+        OPPONENT_NAME,
+        random_opponent,
+        None,
+        {VARIANTS[0][0]: book},
+        {VARIANTS[0][0]: advise},
+    )
+    start_puzzle(app)
+    assert "AI 추천수" in labels(app)
+
+
+def test_without_an_advisor_there_is_no_advice() -> None:
+    app = new_app()
+    press(app, "대국 시작")
+    assert "AI 추천수" not in labels(app)
+    # 추천수가 있는 것은 나노 판뿐이다.
+    app = advised_app()
+    press(app, VARIANTS[1][0])
+    press(app, "대국 시작")
+    assert "AI 추천수" not in labels(app)
+
+
+def test_next_moves_on_to_the_following_puzzle_and_back_returns_to_the_list() -> None:
+    app = puzzle_app()
+    start_puzzle(app)
+
+    press(app, "다음")
+    assert app.puzzle_title() == "초급 2/2"
+    assert app.session is not None
+    assert app.session.position == VARIANTS[0][1].parse(PUZZLE_BOARDS[1])
+    # 마지막 판에서는 그대로다.
+    press(app, "다음")
+    assert app.puzzle_title() == "초급 2/2"
+
+    press(app, "목록")
+    assert app.session is None
+    assert "풀기 시작" in labels(app)
+
+
+def test_the_puzzle_panel_text_fits_beside_the_board() -> None:
+    app = puzzle_app()
+    start_puzzle(app)
+    title = app.puzzle_title()
+    assert title is not None
+
+    font = pygame.font.SysFont(FONT_NAMES, 22)
+    for text in (f"{title} · 1수 안에 이기기", "실패 (같은 판 반복)", "내가 둔 수: 10 / 10수"):
+        assert PANEL_LEFT + font.size(text)[0] <= WINDOW_SIZE[0]
+
+
+def test_every_puzzle_screen_fits_the_window() -> None:
+    app = puzzle_app()
+    press(app, "묘수풀이")
+    draw(app)
+    press(app, "풀기 시작")
+    draw(app)
+    for button in app.buttons():
+        assert pygame.Rect((0, 0), WINDOW_SIZE).contains(button.rect)
+
+
+def test_the_advice_names_the_piece_to_move() -> None:
+    app = advised_app()
+    press(app, "대국 시작")
+    game = VARIANTS[0][1]
+
+    # 시작 판에서 c2 의 ▲大 를 c1 의 ▲兵 위에 쌓는 수.
+    assert app.advice_piece(game.parse_move("c2-c1^")) == "c2大^"
+    assert app.advice_piece(game.parse_move("b1-b2")) == "b1帥"
+
+
+def test_advice_leaves_out_moves_the_ai_hardly_looked_at() -> None:
+    def lopsided(position) -> list:
+        moves = VARIANTS[0][1].legal_moves(position)[:3]
+        return list(zip(moves, (0.985, 0.01, 0.005), strict=False))
+
+    app = App(VARIANTS, OPPONENT_NAME, random_opponent, advisors={VARIANTS[0][0]: lopsided})
+    press(app, "대국 시작")
+    press(app, "AI 추천수")
+
+    assert [share for _, share in app.advice] == [0.985, 0.01]
     draw(app)

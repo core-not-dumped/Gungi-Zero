@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from ai.mcts import MCTS, MCTSAI, RootNoise, SearchResult
+from ai.mcts import MCTS, MCTSAI, RootNoise, RunnerUpAI, SearchResult
 from games.base import Game, Player
 from games.mini_gungi import Gungi
 from games.nano_gungi import NANO_GUNGI
@@ -287,3 +287,43 @@ def test_a_low_temperature_sharpens_without_overflowing() -> None:
 def test_a_negative_temperature_is_refused() -> None:
     with pytest.raises(ValueError):
         result_with_visits(1, 2).select_move(-1.0, random.Random(0))
+
+
+def runner_up_counts(
+    result: SearchResult, probability: float, *, min_share: float = 0.1, draws: int = 4000
+) -> list[int]:
+    ai = RunnerUpAI(lambda position: result, probability, min_share=min_share, seed=0)
+    chosen = [ai.choose(None) for _ in range(draws)]
+    return [chosen.count(move) for move in result.moves]
+
+
+def test_without_the_probability_the_runner_up_ai_plays_the_most_visited_move() -> None:
+    assert runner_up_counts(result_with_visits(10, 50, 30), 0.0) == [0, 4000, 0]
+
+
+def test_it_plays_the_second_and_third_moves_in_proportion_to_their_visits() -> None:
+    # 1위 50, 2위 30, 3위 15, 4위 5. 4위는 두지 않는다.
+    counts = runner_up_counts(result_with_visits(15, 50, 5, 30), 1.0)
+
+    assert counts[1] == counts[2] == 0
+    assert 1250 <= counts[0] <= 1450
+    assert 2550 <= counts[3] <= 2750
+
+
+def test_the_probability_sets_how_often_the_best_move_is_missed() -> None:
+    counts = runner_up_counts(result_with_visits(50, 50 - 1, 1), 0.25)
+
+    assert 900 <= counts[1] <= 1100
+    assert counts[0] + counts[1] == 4000
+
+
+def test_a_move_visited_too_rarely_is_never_played_instead() -> None:
+    # 2위의 방문 비율은 5% 다.
+    assert runner_up_counts(result_with_visits(95, 5), 1.0) == [4000, 0]
+    assert runner_up_counts(result_with_visits(95, 5), 1.0, min_share=0.05) == [0, 4000]
+
+
+@pytest.mark.parametrize("probability", [-0.1, 1.1])
+def test_a_runner_up_probability_outside_zero_to_one_is_refused(probability: float) -> None:
+    with pytest.raises(ValueError):
+        RunnerUpAI(lambda position: result_with_visits(1), probability)

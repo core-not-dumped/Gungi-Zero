@@ -1,20 +1,24 @@
 """Elo 난이도 단계. `scripts.make_levels` 가 만들고 대국 화면(`scripts.play`)이 읽는다.
 
-단계 하나는 저장한 세대와 무작위 수를 섞는 확률이다. 점수는 `scripts.rate` 와 같은 대진
-위의 상대값이라(랜덤 AI 0점), 잴 때와 같은 탐색 횟수로 두어야 그 점수의 상대다.
+단계 하나는 저장한 세대와 그 탐색 횟수·1위 대신 그다음 수를 두는 확률, 또는 완벽한 상대(풀이
+파일)다.
+점수는 `scripts.rate` 와 같은 대진 위의 상대값이다(랜덤 AI 0점).
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+import shutil
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
+from itertools import pairwise
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from ai.random_play import MixedAI
-from scripts.shared.players import checkpoint_player
+from eval.perfect import PerfectAI
+from scripts.shared.players import checkpoint_player, checkpoint_search, runner_up_player
 from scripts.shared.setups import GameSetup
+from scripts.shared.solution import load_solution_once
 
 # git 에 넣지 않는다.
 LEVELS_DIR = Path("levels")
@@ -27,11 +31,19 @@ def levels_path(game: str, directory: Path = LEVELS_DIR) -> Path:
 
 @dataclass(frozen=True, slots=True)
 class Level:
-    """`rating` 은 잰 Elo, `checkpoint` 는 가중치 파일 경로다."""
+    """`rating` 은 잰 Elo 다. `kind` 가 `"network"` 면 `path` 는 가중치 파일이고, `simulations`
+    번 탐색해 두되 `runner_up_probability` 의 확률로 1위 수 대신 2위부터 `1 + runner_ups` 위까지의
+    수(방문 비율 `min_share` 이상)를 둔다 (`scripts.shared.players.runner_up_player`).
+    `"perfect"` 면 `path` 는
+    풀이 파일이고 나머지는 쓰지 않는다."""
 
     rating: float
-    checkpoint: str
-    random_probability: float
+    kind: Literal["network", "perfect"]
+    path: str
+    simulations: int = 0
+    runner_up_probability: float = 0.0
+    runner_ups: int = 0
+    min_share: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,25 +51,81 @@ class LevelSet:
     """한 게임의 난이도 단계들. 점수가 낮은 것부터다."""
 
     game: str
-    # 점수를 잴 때의 MCTS 탐색 횟수.
-    simulations: int
     levels: tuple[Level, ...]
 
 
-def pick_levels(candidates: Sequence[Level], *, step: float) -> list[Level]:
-    """`step`, `2 step`, … 마다 가장 가까운 후보를 고른다. 반 칸 안에 후보가 없는 점수는 비운다.
-    0점은 랜덤 AI 라 고르지 않는다."""
-    if not candidates:
-        return []
-    highest = max(candidate.rating for candidate in candidates)
-    picked: list[Level] = []
-    target = step
-    while target <= highest + step / 2:
-        closest = min(candidates, key=lambda candidate: abs(candidate.rating - target))
-        if abs(closest.rating - target) <= step / 2 and closest not in picked:
-            picked.append(closest)
-        target += step
-    return picked
+def capped_targets(targets: Sequence[float], top: float, *, margin: float) -> list[float]:
+    """맨 위 단계(`top`)보다 `margin` 이상 낮게 깎은 목표 점수. 깎여서 겹치면 하나만 남긴다."""
+    return sorted({min(target, top - margin) for target in targets})
+
+
+def next_probability(measured: Mapping[float, float], target: float) -> float:
+    """잰 `{섞는 확률: 점수}` 에서 `target` 점에 맞을 확률을 어림한다. 확률이 클수록 약하다고
+    보고, `target` 을 사이에 둔 이웃한 두 확률 사이를 직선으로 잇는다. 모든 점수보다 높으면 가장
+    센 것의 확률과 0, 낮으면 가장 약한 것의 확률과 1 의 가운데다."""
+    points = sorted(measured.items())
+    strongest = max(points, key=lambda point: point[1])
+    weakest = min(points, key=lambda point: point[1])
+    if target >= strongest[1]:
+        return strongest[0] / 2
+    if target <= weakest[1]:
+        return (weakest[0] + 1) / 2
+    for (low_p, low_rating), (high_p, high_rating) in pairwise(points):
+        if low_rating >= target >= high_rating and low_rating != high_rating:
+            share = (low_rating - target) / (low_rating - high_rating)
+            return low_p + share * (high_p - low_p)
+    # 점수가 확률 순서대로가 아니다(잡음). 가장 가까운 두 점의 가운데.
+    nearest = sorted(points, key=lambda point: abs(point[1] - target))[:2]
+    return (nearest[0][0] + nearest[1][0]) / 2
+
+
+def family_for(curves: Sequence[Mapping[float, float]], target: float, tolerance: float) -> int:
+    """`target` 점을 맞출 후보 묶음의 번호. 묶음마다 잰 `{확률: 점수}` 이고 앞의 것을 먼저 쓴다.
+    점수 범위(앞뒤로 `tolerance` 를 더한다)에 `target` 이 드는 첫 묶음, 없으면 범위가 가장
+    가까운 묶음이다."""
+
+    def gap(curve: Mapping[float, float]) -> float:
+        return max(min(curve.values()) - target, target - max(curve.values()), 0.0)
+
+    for number, curve in enumerate(curves):
+        if gap(curve) <= tolerance:
+            return number
+    return min(range(len(curves)), key=lambda number: gap(curves[number]))
+
+
+def pick_candidate(
+    curves: Sequence[Mapping[float, float]], target: float, tolerance: float
+) -> tuple[int, float]:
+    """`target` 점의 단계로 쓸 `(묶음 번호, 확률)`. 오차 안의 후보가 있는 첫 묶음에서 가장 가까운
+    것, 없으면 모든 묶음에서 가장 가까운 것이다."""
+    candidates = [
+        (number, p, abs(rating - target))
+        for number, curve in enumerate(curves)
+        for p, rating in curve.items()
+    ]
+    close = [candidate for candidate in candidates if candidate[2] <= tolerance]
+    if close:
+        first = min(number for number, _, _ in close)
+        close = [candidate for candidate in close if candidate[0] == first]
+    number, p, _ = min(close or candidates, key=lambda candidate: candidate[2])
+    return number, p
+
+
+def with_copied_weights(levels: LevelSet, directory: Path) -> LevelSet:
+    """단계가 쓰는 가중치 파일을 `directory` 에 복사하고 그 복사본을 가리키게 한다. 원래 학습
+    폴더를 지우거나 다시 학습해도 단계가 그대로 남는다. 풀이 파일은 룰을 바꿀 때만 다시 만들므로
+    그대로 가리킨다."""
+    directory.mkdir(parents=True, exist_ok=True)
+    copied = []
+    for level in levels.levels:
+        if level.kind == "network":
+            source = Path(level.path)
+            target = directory / source.name
+            if source.resolve() != target.resolve():
+                shutil.copyfile(source, target)
+            level = replace(level, path=str(target))
+        copied.append(level)
+    return replace(levels, levels=tuple(copied))
 
 
 def save_levels(levels: LevelSet, path: Path) -> None:
@@ -66,21 +134,52 @@ def save_levels(levels: LevelSet, path: Path) -> None:
 
 
 def load_levels(path: Path) -> LevelSet:
+    """`ValueError` 는 이 형식이 아닌 파일(옛 형식 포함)이다."""
     data = json.loads(path.read_text(encoding="utf-8"))
-    return LevelSet(
-        data["game"], data["simulations"], tuple(Level(**level) for level in data["levels"])
-    )
+    try:
+        return LevelSet(data["game"], tuple(Level(**level) for level in data["levels"]))
+    except (KeyError, TypeError) as error:
+        raise ValueError(f"{path} 는 난이도 단계 파일이 아니다. 다시 만든다") from error
+
+
+def level_name(level: Level) -> str:
+    """대국 화면의 선택지 이름."""
+    name = f"Elo {level.rating:.0f}"
+    return f"{name} (완벽)" if level.kind == "perfect" else name
 
 
 def opponent_factory(
-    setup: GameSetup, level: Level, *, simulations: int, device: str = "cpu"
+    setup: GameSetup, level: Level, *, device: str = "cpu"
 ) -> Callable[[Any, int], Callable[[Any], Any]]:
-    """대국 화면이 쓰는 `(게임, 시드) → 상대`. 가중치는 여기서 바로 읽는다."""
-    player = checkpoint_player(
-        setup, Path(level.checkpoint), simulations=simulations, device=device
-    )
+    """대국 화면이 쓰는 `(게임, 시드) → 상대`. 가중치나 풀이는 여기서 바로 읽는다."""
+    if level.kind == "perfect":
+        solution = load_solution_once(setup, Path(level.path))
+        return lambda game, seed: PerfectAI(solution, seed).choose
+    path = Path(level.path)
+    if level.runner_up_probability == 0:
+        player = checkpoint_player(setup, path, simulations=level.simulations, device=device)
+        return lambda game, seed: player.choose
+    search = checkpoint_search(setup, path, simulations=level.simulations, device=device)
+    probability = level.runner_up_probability
+    width = {"runner_ups": level.runner_ups, "min_share": level.min_share}
+    return lambda game, seed: runner_up_player(search, probability, seed, **width).choose
 
-    def make(game: Any, seed: int) -> Callable[[Any], Any]:
-        return MixedAI(game, player, level.random_probability, seed).choose
 
-    return make
+def advisor(
+    setup: GameSetup, levels: LevelSet, *, simulations: int, device: str = "cpu"
+) -> Callable[[Any], list[tuple[Any, float]]] | None:
+    """대국 화면의 AI 추천수: 점수가 가장 높은 신경망 단계의 가중치로 `simulations` 번 탐색해
+    방문 비율이 큰 수부터 `(수, 비율)` 을 낸다. 신경망 단계가 없으면 `None` 이다."""
+    networks = [level for level in levels.levels if level.kind == "network"]
+    if not networks:
+        return None
+    best = max(networks, key=lambda level: level.rating)
+    search = checkpoint_search(setup, Path(best.path), simulations=simulations, device=device)
+
+    def advise(position: Any) -> list[tuple[Any, float]]:
+        result = search(position)
+        total = sum(result.visits)
+        ranked = sorted(zip(result.moves, result.visits, strict=True), key=lambda pair: -pair[1])
+        return [(move, visits / total) for move, visits in ranked]
+
+    return advise

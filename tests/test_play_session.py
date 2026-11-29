@@ -204,3 +204,72 @@ def test_the_opponent_does_not_move_after_the_game_ends() -> None:
     if session.choosing is not None:
         session.choose(stack=False)
     assert not session.opponent_to_move
+
+
+# 묘수풀이: MARSHAL_IN_REACH 에서 ▲ 가 a3-b4 로 帥 를 잡으면 이긴다.
+def puzzle_session() -> PlaySession:
+    def first_move(position: GungiPosition) -> GungiMove:
+        return GAME.legal_moves(position)[0]
+
+    start = GAME.parse(MARSHAL_IN_REACH)
+    return PlaySession(GAME, first_move, Player.SECOND, start, puzzle=True)
+
+
+def test_a_puzzle_is_solved_by_the_winning_move() -> None:
+    session = puzzle_session()
+    assert session.puzzle_state == "solving"
+
+    click(session, "a3", "b4")
+
+    assert session.puzzle_state == "solved"
+
+
+def test_a_wrong_move_does_not_end_the_puzzle() -> None:
+    session = puzzle_session()
+
+    click(session, "b1", "b2")
+
+    assert session.puzzle_state == "solving"
+    assert session.opponent_to_move
+
+
+def test_a_puzzle_that_ends_without_a_win_has_failed() -> None:
+    session = puzzle_session()
+    # 처음 국면에서 ▽ 가 둘 차례인 판으로 끝낸다: ▲帥 를 b1 에서 잡힌 판.
+    session.position = GAME.parse(
+        """\
+     a       b       c
+ 4   .      ▽帥      .
+ 3   .       .       .
+ 2   .       .       .
+ 1   .      ▽大      .
+차례: ▲   ply: 7
+"""
+    )
+
+    assert session.outcome is not None
+    assert session.puzzle_state == "failed"
+
+
+def test_only_the_moves_played_in_the_puzzle_are_counted() -> None:
+    session = puzzle_session()
+    # 시작 국면까지 이미 4 수를 두었다.
+    assert session.human_moves == 0
+
+    click(session, "b1", "b2")
+
+    assert session.human_moves == 1
+
+
+def test_a_game_that_is_not_a_puzzle_has_no_puzzle_state() -> None:
+    session = PlaySession(GAME)
+
+    assert session.puzzle_state is None
+
+
+def test_in_a_puzzle_the_person_is_the_side_to_move() -> None:
+    def never(position: GungiPosition) -> GungiMove:
+        raise AssertionError
+
+    with pytest.raises(ValueError):
+        PlaySession(GAME, never, Player.FIRST, GAME.parse(MARSHAL_IN_REACH), puzzle=True)

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Literal
 
 from games.base import Outcome, Player
 from games.mini_gungi import EndReason, Gungi, GungiMove, GungiPosition
@@ -15,7 +16,11 @@ Opponent = Callable[[GungiPosition], GungiMove]
 
 
 class PlaySession:
-    """대국 한 판. `opponent` 가 없으면 사람끼리 둔다."""
+    """대국 한 판. `opponent` 가 없으면 사람끼리 둔다.
+
+    `puzzle` 이면 묘수풀이다. 사람은 시작 국면에서 둘 차례인 쪽이고, 이론상 이기는 판에서
+    시작한다. 끝까지 두어 이기면 성공, 비기거나 지면 실패다.
+    """
 
     def __init__(
         self,
@@ -23,6 +28,7 @@ class PlaySession:
         opponent: Opponent | None = None,
         opponent_player: Player | None = None,
         position: GungiPosition | None = None,
+        puzzle: bool = False,
     ) -> None:
         if (opponent is None) != (opponent_player is None):
             raise ValueError("상대와 상대의 선후는 함께 정한다")
@@ -34,6 +40,10 @@ class PlaySession:
         """잡기와 쌓기 중에 골라야 하는 도착 칸. 고를 것이 없으면 `None` 이다."""
         self._opponent = opponent
         self._opponent_player = opponent_player
+        self._puzzle = puzzle
+        if puzzle and opponent_player is not self.position.player.opponent:
+            raise ValueError("묘수풀이에서 사람은 시작 국면에서 둘 차례인 쪽이다")
+        self._start_ply = self.position.ply
 
     @property
     def outcome(self) -> Outcome | None:
@@ -46,6 +56,25 @@ class PlaySession:
     @property
     def opponent_to_move(self) -> bool:
         return self.outcome is None and self.position.player is self._opponent_player
+
+    @property
+    def puzzle_state(self) -> Literal["solving", "solved", "failed"] | None:
+        """묘수풀이의 진행. 묘수풀이가 아니면 `None` 이다."""
+        if not self._puzzle:
+            return None
+        outcome = self.outcome
+        if outcome is None:
+            return "solving"
+        return "solved" if outcome.winner is self._human else "failed"
+
+    @property
+    def human_moves(self) -> int:
+        """시작 국면에서 둘 차례였던 쪽이 그 뒤로 둔 수. 묘수풀이에서 사람이 둔 수다."""
+        return (self.position.ply - self._start_ply + 1) // 2
+
+    @property
+    def _human(self) -> Player | None:
+        return None if self._opponent_player is None else self._opponent_player.opponent
 
     @property
     def targets(self) -> frozenset[int]:

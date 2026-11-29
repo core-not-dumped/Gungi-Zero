@@ -1,6 +1,6 @@
 """pygame 대국 화면. 설정 화면과 대국 화면을 그리고, 입력을 `PlaySession` 에 넘긴다.
 
-게임 변형과 사람이 아닌 상대는 밖에서 받는다 (`scripts/play.py`).
+게임 변형, 사람이 아닌 상대, 묘수풀이는 밖에서 받는다 (`scripts/play.py`).
 """
 
 from __future__ import annotations
@@ -12,13 +12,18 @@ from functools import partial
 import pygame
 
 from games.base import Player
-from games.mini_gungi import EndReason, Gungi, TowerView
+from games.mini_gungi import EndReason, Gungi, GungiMove, GungiPosition, TowerView
 from ui.session import Opponent, PlaySession
 
 # (게임, 시드) 를 받아 새 대국의 상대를 만든다.
 OpponentFactory = Callable[[Gungi, int], Opponent]
+# 국면의 AI 추천수: (수, 확률)이고 확률이 큰 것부터다.
+Advisor = Callable[[GungiPosition], Sequence[tuple[GungiMove, float]]]
+# 보여 주는 추천수의 수와, 1위가 아니면 보여 주는 최소 확률. 거의 안 본 수는 빼야 읽힌다.
+ADVICE_MOVES = 3
+ADVICE_MIN_SHARE = 0.01
 
-WINDOW_SIZE = (880, 640)
+WINDOW_SIZE = (900, 640)
 # 상대가 두기 전에 쉬는 시간. 사람이 자기가 둔 수를 볼 틈이다.
 OPPONENT_DELAY_MS = 600
 FRAMES_PER_SECOND = 30
@@ -42,6 +47,9 @@ CELL_BORDER = (96, 70, 40)
 SELECTED = (250, 222, 90)
 CHOOSING = (240, 140, 60)
 TARGET = (40, 130, 70)
+# 추천수 순위마다의 색과 표시. 1위부터다.
+ADVICE_COLORS = ((40, 90, 220), (200, 90, 20), (140, 50, 170))
+RANK_MARKS = ("①", "②", "③")
 BUTTON = (84, 76, 66)
 BUTTON_SELECTED = (166, 112, 48)
 # 주인별 (말 바탕, 말 글자).
@@ -57,6 +65,22 @@ END_REASON_NAMES = {
     EndReason.REPETITION: "같은 판 반복",
     EndReason.MOVE_LIMIT: "수 제한",
 }
+
+
+@dataclass(frozen=True)
+class Puzzle:
+    """묘수풀이 한 판. `position` 에서 둘 차례인 쪽(사람)이 이론상 이긴다."""
+
+    position: GungiPosition
+    # 완벽한 수비를 상대로 이길 때까지 사람이 두는 수.
+    moves_to_win: int
+
+
+@dataclass(frozen=True)
+class PuzzleBook:
+    """한 변형의 묘수풀이. `tiers` 는 (급수 이름, 판들)이고 쉬운 것부터다."""
+
+    tiers: tuple[tuple[str, tuple[Puzzle, ...]], ...]
 
 
 @dataclass(frozen=True)
@@ -76,18 +100,36 @@ class App:
         opponent_name: str,
         make_opponent: OpponentFactory,
         levels: Mapping[str, Sequence[tuple[str, OpponentFactory]]] | None = None,
+        puzzles: Mapping[str, PuzzleBook] | None = None,
+        advisors: Mapping[str, Advisor] | None = None,
     ) -> None:
         """`variants` 는 (이름, 게임) 목록이고 첫 번째가 기본이다.
 
         `levels` 는 변형 이름마다의 난이도 목록 (이름, 상대)이고 약한 것부터다. 난이도가 있는
         변형에서는 `opponent_name`·`make_opponent` 대신 고른 난이도의 상대가 둔다.
+
+        `puzzles` 는 변형 이름마다의 묘수풀이다. 있는 변형에서는 상대로 "묘수풀이" 를 고를 수
+        있고, 상대는 대국과 같은 난이도 목록에서 고른다.
+
+        `advisors` 는 변형 이름마다의 AI 추천수다. 있는 변형에서는 사람 차례에 추천수를 볼 수 있다.
         """
         self._variants = tuple(variants)
         self._default_opponent = (opponent_name, make_opponent)
         self._levels = {name: tuple(options) for name, options in (levels or {}).items()}
+        self._puzzles = {
+            name: book for name, book in (puzzles or {}).items() if any(t[1] for t in book.tiers)
+        }
         self._level = 0
         self._variant = 0
         self._vs_opponent = True
+        self._puzzle_mode = False
+        self._tier = 0
+        self._puzzle = 0
+        self._advisors = dict(advisors or {})
+        self._advice: tuple[GungiPosition, tuple[tuple[GungiMove, float], ...]] | None = None
+        """마지막으로 물은 (국면, 추천수). 국면이 바뀌면 보이지 않는다."""
+        self._session_puzzle: tuple[int, int] | None = None
+        """지금 두는 묘수풀이의 (급수, 번호)."""
         self._human = Player.FIRST
         self.seed = 0
         self.session: PlaySession | None = None
@@ -109,6 +151,35 @@ class App:
     def opponent_name(self) -> str:
         """지금 고른 변형과 난이도에서 두는 상대의 이름."""
         return self._opponent()[0]
+
+    # 묘수풀이
+
+    def _book(self) -> PuzzleBook | None:
+        return self._puzzles.get(self._variants[self._variant][0])
+
+    def _tier_puzzles(self) -> tuple[Puzzle, ...]:
+        book = self._book()
+        return () if book is None else book.tiers[self._tier][1]
+
+    def _book_puzzle(self, tier: int, number: int) -> Puzzle:
+        book = self._book()
+        assert book is not None
+        return book.tiers[tier][1][number]
+
+    def _moves_text(self, session: PlaySession) -> str:
+        """묘수풀이에서 내가 둔 수와 그 문제의 목표 수."""
+        assert self._session_puzzle is not None
+        target = self._book_puzzle(*self._session_puzzle).moves_to_win
+        return f"내가 둔 수: {session.human_moves} / {target}수"
+
+    def puzzle_title(self) -> str | None:
+        """지금 두거나 고른 묘수풀이의 이름. 묘수풀이가 아니면 `None` 이다."""
+        book = self._book()
+        if book is None or not self._puzzle_mode:
+            return None
+        tier, number = self._session_puzzle or (self._tier, self._puzzle)
+        name, puzzles = book.tiers[tier]
+        return f"{name} {number + 1}/{len(puzzles)}"
 
     # 입력
 
@@ -157,6 +228,11 @@ class App:
 
     def _start(self) -> None:
         game = self._variants[self._variant][1]
+        book = self._book()
+        if self._puzzle_mode and book is not None:
+            self._start_puzzle(book, self._tier, self._puzzle)
+            return
+        self._session_puzzle = None
         if self._vs_opponent:
             opponent = self._opponent()[1](game, self.seed)
             self.session = PlaySession(game, opponent, self._human.opponent)
@@ -165,19 +241,93 @@ class App:
         self._opponent_due = None
         self.log_scroll = 0
 
+    def _start_puzzle(self, book: PuzzleBook, tier: int, number: int) -> None:
+        game = self._variants[self._variant][1]
+        puzzle = book.tiers[tier][1][number]
+        human = puzzle.position.player
+        opponent = self._opponent()[1](game, self.seed)
+        self.session = PlaySession(game, opponent, human.opponent, puzzle.position, puzzle=True)
+        self._session_puzzle = (tier, number)
+        self._tier, self._puzzle = tier, number
+        self._opponent_due = None
+        self.log_scroll = 0
+
+    def _retry(self) -> None:
+        book = self._book()
+        if book is not None and self._session_puzzle is not None:
+            self._start_puzzle(book, *self._session_puzzle)
+
+    def _next_puzzle(self) -> None:
+        book = self._book()
+        if book is None or self._session_puzzle is None:
+            return
+        tier, number = self._session_puzzle
+        if number + 1 < len(book.tiers[tier][1]):
+            self._start_puzzle(book, tier, number + 1)
+        elif tier + 1 < len(book.tiers) and book.tiers[tier + 1][1]:
+            self._start_puzzle(book, tier + 1, 0)
+
+    @property
+    def advice(self) -> tuple[tuple[GungiMove, float], ...]:
+        """지금 국면에 대해 물은 AI 추천수. 묻지 않았거나 국면이 바뀌었으면 비어 있다."""
+        if self.session is None or self._advice is None:
+            return ()
+        position, moves = self._advice
+        return moves if position == self.session.position else ()
+
+    def advice_piece(self, move: GungiMove) -> str:
+        """추천수의 도착 칸에 적는, 옮길 말: 출발 칸 이름과 맨 위 말. 쌓는 수면 `^` 를 붙인다."""
+        assert self.session is not None
+        game = self.session.game
+        column, row = game.geometry.column_and_row(move.source)
+        name = game.geometry.column_name(column) + game.geometry.row_name(row)
+        _, symbol = game.tower(self.session.position, move.source)[-1]
+        return f"{name}{symbol}{'^' if move.stack else ''}"
+
+    def _can_ask_advice(self) -> bool:
+        session = self.session
+        return (
+            session is not None
+            and self._variants[self._variant][0] in self._advisors
+            and session.outcome is None
+            and not session.opponent_to_move
+            and session.choosing is None
+        )
+
+    def _ask_advice(self) -> None:
+        if self.session is None or not self._can_ask_advice():
+            return
+        advisor = self._advisors[self._variants[self._variant][0]]
+        position = self.session.position
+        ranked = list(advisor(position))
+        shown = ranked[:1] + [pair for pair in ranked[1:] if pair[1] >= ADVICE_MIN_SHARE]
+        self._advice = (position, tuple(shown[:ADVICE_MOVES]))
+
     def _back_to_setup(self) -> None:
         self.session = None
+        self._session_puzzle = None
 
     def _set_variant(self, variant: int) -> None:
         if variant != self._variant:
             self._level = 0
+            self._tier = self._puzzle = 0
         self._variant = variant
+        if self._book() is None:
+            self._puzzle_mode = False
+
+    def _set_tier(self, tier: int) -> None:
+        self._tier = tier
+        self._puzzle = 0
+
+    def _add_puzzle(self, amount: int) -> None:
+        self._puzzle = min(max(self._puzzle + amount, 0), len(self._tier_puzzles()) - 1)
 
     def _add_level(self, amount: int) -> None:
         self._level = min(max(self._level + amount, 0), len(self._variant_levels()) - 1)
 
-    def _set_vs_opponent(self, vs_opponent: bool) -> None:
+    def _set_mode(self, vs_opponent: bool, puzzle: bool) -> None:
         self._vs_opponent = vs_opponent
+        self._puzzle_mode = puzzle
 
     def _set_human(self, human: Player) -> None:
         self._human = human
@@ -191,11 +341,22 @@ class App:
         """지금 화면에 있는 버튼. 그리기와 클릭이 같은 목록을 본다."""
         if self.session is None:
             return self._setup_buttons()
-        buttons = [Button("새 대국", pygame.Rect(PANEL_LEFT, 20, 140, 40), self._back_to_setup)]
+        if self._session_puzzle is None:
+            back = Button("새 대국", pygame.Rect(PANEL_LEFT, 20, 140, 40), self._back_to_setup)
+            buttons = [back]
+        else:
+            buttons = [
+                Button("목록", pygame.Rect(PANEL_LEFT, 20, 80, 40), self._back_to_setup),
+                Button("다시 풀기", pygame.Rect(PANEL_LEFT + 90, 20, 110, 40), self._retry),
+                Button("다음", pygame.Rect(PANEL_LEFT + 210, 20, 80, 40), self._next_puzzle),
+            ]
         if self.session.choosing is not None:
             for index, (label, stack) in enumerate((("잡기", False), ("쌓기", True))):
-                rect = pygame.Rect(PANEL_LEFT + index * 130, 190, 120, 44)
+                rect = pygame.Rect(PANEL_LEFT + index * 130, 200, 120, 44)
                 buttons.append(Button(label, rect, partial(self.session.choose, stack=stack)))
+        elif self._can_ask_advice():
+            rect = pygame.Rect(PANEL_LEFT, 200, 140, 44)
+            buttons.append(Button("AI 추천수", rect, self._ask_advice))
         return buttons
 
     def _setup_buttons(self) -> list[Button]:
@@ -209,11 +370,31 @@ class App:
             for index, (name, _) in enumerate(self._variants)
         ]
         ai_label = "AI" if self._variant_levels() else self.opponent_name
+        modes = [("사람", False, False), (ai_label, True, False)]
+        if self._book() is not None:
+            modes.append(("묘수풀이", True, True))
         buttons += [
-            option(label, index, 210, partial(self._set_vs_opponent, vs), vs == self._vs_opponent)
-            for index, (label, vs) in enumerate((("사람", False), (ai_label, True)))
+            option(
+                label,
+                index,
+                210,
+                partial(self._set_mode, vs, puzzle),
+                (vs, puzzle) == (self._vs_opponent, self._puzzle_mode),
+            )
+            for index, (label, vs, puzzle) in enumerate(modes)
         ]
-        if self._vs_opponent:
+        book = self._book()
+        if self._puzzle_mode and book is not None:
+            buttons += [
+                option(name, index, 290, partial(self._set_tier, index), index == self._tier)
+                for index, (name, puzzles) in enumerate(book.tiers)
+                if puzzles
+            ]
+            buttons += [
+                Button("-", pygame.Rect(260, 370, 50, 44), partial(self._add_puzzle, -1)),
+                Button("+", pygame.Rect(500, 370, 50, 44), partial(self._add_puzzle, 1)),
+            ]
+        elif self._vs_opponent:
             buttons += [
                 option(
                     PLAYER_NAMES[player],
@@ -233,7 +414,8 @@ class App:
                 Button("약하게", pygame.Rect(260, 430, 90, 44), partial(self._add_level, -1)),
                 Button("강하게", pygame.Rect(530, 430, 90, 44), partial(self._add_level, 1)),
             ]
-        buttons.append(Button("대국 시작", pygame.Rect(260, 500, 360, 56), self._start))
+        start = "풀기 시작" if self._puzzle_mode else "대국 시작"
+        buttons.append(Button(start, pygame.Rect(260, 500, 360, 56), self._start))
         return buttons
 
     def square_rect(self, square: int) -> pygame.Rect:
@@ -257,9 +439,14 @@ class App:
         """끝난 대국의 결과와 사유. 진행 중이면 `None` 이다."""
         if self.session is None:
             return None
+        state = self.session.puzzle_state
+        if state == "solved":
+            return "성공!"
         outcome, reason = self.session.outcome, self.session.end_reason
         if outcome is None or reason is None:
             return None
+        if state == "failed":
+            return f"실패 ({END_REASON_NAMES[reason]})"
         result = "무승부" if outcome.winner is None else f"{PLAYER_NAMES[outcome.winner]} 승"
         return f"{result} ({END_REASON_NAMES[reason]})"
 
@@ -280,7 +467,16 @@ class App:
     def _draw_setup(self, surface: pygame.Surface) -> None:
         self._write(surface, "군의 대국", 36, TEXT, topleft=(80, 50))
         rows = [("변형", 130), ("상대", 210)]
-        if self._vs_opponent:
+        title = self.puzzle_title()
+        if title is not None:
+            rows += [("급수", 290), ("문제", 370)]
+            puzzle = self._tier_puzzles()[self._puzzle]
+            self._write(surface, title, 20, TEXT, center=(405, 382))
+            self._write(surface, f"{puzzle.moves_to_win}수 안에", 16, TEXT, center=(405, 404))
+            if self._variant_levels():
+                rows.append(("상대 Elo", 430))
+                self._write(surface, self.opponent_name, 20, TEXT, center=(440, 452))
+        elif self._vs_opponent:
             rows += [("내 선후", 290), ("AI 시드", 370)]
             self._write(surface, str(self.seed), 22, TEXT, center=(405, 392))
             if self._variant_levels():
@@ -307,6 +503,22 @@ class App:
                 pygame.draw.rect(surface, TARGET, rect.inflate(-6, -6), 4, border_radius=8)
                 if not tower:
                     pygame.draw.circle(surface, TARGET, rect.center, rect.width // 8)
+
+        # 추천수: 순위마다 색을 달리해 출발 칸에 테두리, 도착 칸에 순위·옮길 말·확률을 적는다.
+        # 같은 칸이 여럿에 걸리면 높은 순위의 것만 그린다.
+        bordered: set[int] = set()
+        labelled: set[int] = set()
+        for rank, (move, share) in enumerate(self.advice):
+            color = ADVICE_COLORS[rank]
+            if move.source not in bordered:
+                bordered.add(move.source)
+                rect = self.square_rect(move.source).inflate(-2, -2)
+                pygame.draw.rect(surface, color, rect, 4)
+            if move.target not in labelled:
+                labelled.add(move.target)
+                corner = self.square_rect(move.target).inflate(-8, -8).bottomright
+                label = f"{RANK_MARKS[rank]}{self.advice_piece(move)} {share:.0%}"
+                self._write(surface, label, 18, color, bottomright=corner)
 
         # 열·행 이름은 수 표기와 같은 곳에서 얻는다 — 로그의 표기와 어긋날 수 없다.
         for column in range(geometry.width):
@@ -344,19 +556,41 @@ class App:
         def line(text: str, top: int, size: int = 22) -> None:
             self._write(surface, text, size, TEXT, topleft=(PANEL_LEFT, top))
 
+        # 묘수풀이면 맨 위에 문제를 적고 나머지를 그 아래로 내린다.
+        top = 80
+        title = self.puzzle_title()
+        if title is not None and self._session_puzzle is not None:
+            puzzle = self._book_puzzle(*self._session_puzzle)
+            line(f"{title} · {puzzle.moves_to_win}수 안에 이기기", 72, 18)
+            top = 100
         result = self.result_text()
         if result is None:
             who = ""
             if self._vs_opponent:
                 who = f" ({self.opponent_name})" if session.opponent_to_move else " (나)"
-            line(f"차례: {PLAYER_NAMES[session.position.player]}{who}", 80)
-            line(f"{session.position.ply + 1} 수째", 112)
+            line(f"차례: {PLAYER_NAMES[session.position.player]}{who}", top)
+            if self._session_puzzle is None:
+                line(f"{session.position.ply + 1} 수째", top + 32)
+            else:
+                line(self._moves_text(session), top + 32)
+        elif self._session_puzzle is not None:
+            line(result, top)
+            line(self._moves_text(session), top + 32)
         else:
-            line("대국 종료", 80)
-            line(result, 112)
-            line(f"{session.position.ply} 수", 144)
+            line("대국 종료", top)
+            line(result, top + 32)
+            line(f"{session.position.ply} 수", top + 64)
         if session.choosing is not None:
-            line("잡을까, 쌓을까?", 156)
+            line("잡을까, 쌓을까?", 172, 18)
+        if self.advice:
+            # 추천수를 보는 동안은 기보 자리에 적는다.
+            line("AI 추천수", LOG_TOP, 18)
+            for rank, (move, share) in enumerate(self.advice):
+                text = session.game.render_log_move(session.position, move)
+                top = LOG_TOP + (rank + 1) * LOG_LINE
+                label = f"{RANK_MARKS[rank]} {text}  {share:.0%}"
+                self._write(surface, label, 18, ADVICE_COLORS[rank], topleft=(PANEL_LEFT, top))
+            return
         for index, entry in enumerate(self.visible_log()):
             line(entry, LOG_TOP + index * LOG_LINE, 18)
 
