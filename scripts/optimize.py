@@ -3,6 +3,7 @@
 uv run python -m scripts.optimize --trials 100      # 작업자 하나. 여러 터미널에서 함께 띄운다
 uv run python -m scripts.optimize --report          # 지금까지의 상위 시도
 uv run python -m scripts.optimize --game mini-gungi --trials 100   # 미니 (ADR-0010)
+uv run python -m scripts.optimize --game mini-gungi --confirm 17 --seed 1   # 다른 시드로 재확인
 
 `--game` 마다 study·journal·탐색 범위·채점·계산량 기본값이 다르다. 미니는 아래 "미니" 절을 본다.
 
@@ -15,7 +16,7 @@ study 전체에서 끝낸(완료와 중단) 시도의 수이고, 함께 돌던 �
   정한다. 학습 스텝은 맞추지 않는다.
 - 점수는 연습용 판(`scripts.shared.dev_trials`)의 통과 수다. 계산량의 25·50·75% 에서 보고하고,
   뒤처지는 시도는 중단한다. 마지막 점수는 끝의 체크포인트 셋의 평균이다.
-- 시도마다 wandb run 하나를 남긴다. 체크포인트는 마지막 것만 둔다.
+- 시도마다 wandb run 하나를 남긴다. 체크포인트는 마지막 것만 두고 `resume.pt` 도 지운다.
 
 모든 시도의 학습 시드가 같다. 상위 설정은 시드를 바꿔 다시 확인하고, 시험 판은 고른 설정에만 쓴다.
 
@@ -28,7 +29,12 @@ study 전체에서 끝낸(완료와 중단) 시도의 수이고, 함께 돌던 �
   중간 보고(25·50·75%)는 신경망이 아닌 네 상대(랜덤 AI, 탐색 AI 깊이 1·2·3, 최대 400)로만 매긴다 —
   다섯 번째 상대(신경망)는 한 판씩 두어 느리다. 마지막 점수는 끝의 체크포인트 셋에서 패널 전체의
   평균이다.
-- study 에 패널의 지문을 남기고, 다르면 멈춘다. 패널은 Optuna 를 시작한 뒤 바꾸지 않는다.
+- study 에 패널의 지문·방식·학습 시드를 남기고, 다르면 멈춘다. 패널은 Optuna 를 시작한 뒤 바꾸지
+  않는다.
+- `--confirm <시도 번호>…` 는 끝난 시도의 값을 `--seed`(원래 study 와 달라야 한다)로 다시 학습해
+  `<study>-confirm` 에 적는다. 중간에 중단하지 않는다. 번호를 터미널마다 하나씩 주면 함께 돈다.
+  재확인은 시드 하나로 시도마다 한 번이다. `--report` 는 원래 점수와 재확인 점수의 평균을 높은
+  순으로 덧붙인다. 상위 3개가 다 끝난 뒤 평균이 가장 높은 설정을 사람이 고른다 (ADR-0010).
 """
 
 from __future__ import annotations
@@ -80,6 +86,8 @@ NETWORKS = {"4x64": (4, 64), "6x64": (6, 64), "6x96": (6, 96)}
 PRUNER_STARTUP_TRIALS = 8
 # 한 작업자에서 이만큼 잇달아 실패하면 설정이 아니라 실행 환경의 문제로 보고 멈춘다.
 FAILURES_IN_A_ROW = 3
+# 다른 시드로 재확인하는 상위 시도의 수 (ADR-0010).
+CONFIRMED_TOP = 3
 # 처음에 시험해 보는 설정. 일변수 실험에서 좋았던 값을 합친 것과, 지금 설정에 가까운 것.
 FIRST_TRIALS: tuple[dict[str, Any], ...] = (
     {
@@ -220,6 +228,13 @@ def run_name(number: int, params: Mapping[str, Any]) -> str:
     )
 
 
+def _keep_final_checkpoint(directory: Path) -> None:
+    """시도마다 파일이 쌓이지 않게 마지막 체크포인트만 둔다. 시도는 이어 학습하지 않는다."""
+    for file in sorted(directory.glob("generation-*.pt"))[:-1]:
+        file.unlink()
+    (directory / "resume.pt").unlink(missing_ok=True)
+
+
 class _Reporting:
     """학습 기록을 넘기면서, 보고하는 세대에서 채점해 Optuna 에 알리고 뒤처지면 중단한다."""
 
@@ -305,16 +320,12 @@ def _objective(
             value = sum(scores) / len(scores)
             logger.log({"dev/passed": value, "dev/passed_last": scores[-1]}, step=generations)
             wandb_run.summary["dev/passed"] = value
-            # 시도마다 파일이 쌓이지 않게 마지막 것만 둔다.
-            for file in sorted(directory.glob("generation-*.pt"))[:-1]:
-                file.unlink()
             return value
         except optuna.TrialPruned:
             wandb_run.summary["pruned"] = True
-            for file in sorted(directory.glob("generation-*.pt"))[:-1]:
-                file.unlink()
             raise
         finally:
+            _keep_final_checkpoint(directory)
             wandb_run.finish()
             # 다음 시도가 쓸 GPU 메모리를 돌려놓는다.
             gc.collect()
@@ -330,6 +341,8 @@ def _mini_objective(
     """미니의 시도: 상대 패널 승점으로 채점한다 (ADR-0010). 나머지는 나노의 시도와 같다."""
 
     def objective(trial: optuna.Trial) -> float:
+        # 재확인 시도는 넣을 때 정한 시드로 학습한다.
+        seed = trial.user_attrs.get("seed", args.seed)
         overrides = suggest_mini(trial, args.method)
         base = SETUPS[MINI]
         episodes = base.training.episodes_per_generation
@@ -337,12 +350,18 @@ def _mini_objective(
         every, reports, final = report_schedule(generations)
         setup = apply_overrides(base, {**overrides, "checkpoint_every": every})
         started = datetime.now()
-        directory = args.checkpoint_root / f"mini-t{trial.number:03d}-{started:%Y%m%d-%H%M%S}"
+        # 재확인 study 의 번호는 따로 매겨져, 폴더와 run 이름에 원래 번호와 시드를 쓴다.
+        source = trial.user_attrs.get("source")
+        label = f"t{trial.number:03d}" if source is None else f"confirm-t{source:03d}-seed{seed}"
+        directory = args.checkpoint_root / f"mini-{label}-{started:%Y%m%d-%H%M%S}"
         trial.set_user_attr("generations", generations)
         trial.set_user_attr("checkpoint_dir", str(directory))
 
-        wandb_run = start_wandb(args.wandb, args.study)
-        wandb_run.name = run_name(trial.number, trial.params)
+        wandb_run = start_wandb(args.wandb, trial.study.study_name)
+        name = run_name(trial.number, trial.params)
+        if source is not None:
+            name = f"재확인 시드{seed} · {run_name(source, trial.params)}"
+        wandb_run.name = name
         logger = TeeLogger(PrintingLogger(), WandbLogger(wandb_run))
 
         def cheap(generation: int) -> float:
@@ -355,6 +374,7 @@ def _mini_objective(
                     "trial": trial.number,
                     "params": dict(trial.params),
                     "method": args.method,
+                    "seed": seed,
                     "budget": args.budget,
                     "checkpoint_dir": str(directory),
                 }
@@ -364,7 +384,7 @@ def _mini_objective(
                 logger=_Reporting(logger, trial, dict(reports), cheap, "panel/cheap_so_far"),
                 generations=generations,
                 checkpoint_dir=directory,
-                seed=args.seed,
+                seed=seed,
                 device=args.device,
             )
             results = [
@@ -375,15 +395,12 @@ def _mini_objective(
             last = {f"panel/{name}": points for name, points in results[-1].items()}
             logger.log({"panel/points": value, **last}, step=generations)
             wandb_run.summary["panel/points"] = value
-            for file in sorted(directory.glob("generation-*.pt"))[:-1]:
-                file.unlink()
             return value
         except optuna.TrialPruned:
             wandb_run.summary["pruned"] = True
-            for file in sorted(directory.glob("generation-*.pt"))[:-1]:
-                file.unlink()
             raise
         finally:
+            _keep_final_checkpoint(directory)
             wandb_run.finish()
             gc.collect()
             if torch.cuda.is_available():
@@ -403,6 +420,40 @@ def stop_after_failures() -> Callable[[optuna.Study, optuna.trial.FrozenTrial], 
             study.stop()
 
     return callback
+
+
+def confirm_study_name(study: str) -> str:
+    return f"{study}-confirm"
+
+
+def confirmation_report(source: optuna.Study, confirmation: optuna.Study) -> str:
+    """재확인한 시도마다 원래 점수와 다른 시드 점수의 평균. 평균이 높은 순서이고, 동점이면 원래
+    점수가 높은 것이 앞이다 (ADR-0010 의 선택 규칙)."""
+    scores: dict[int, list[tuple[int, float]]] = {}
+    for trial in confirmation.trials:
+        if trial.state is optuna.trial.TrialState.COMPLETE and trial.value is not None:
+            number = trial.user_attrs["source"]
+            if number not in scores:
+                first = source.trials[number].value
+                assert first is not None
+                scores[number] = [(source.user_attrs["seed"], first)]
+            scores[number].append((trial.user_attrs["seed"], trial.value))
+
+    def rank(number: int) -> tuple[float, float]:
+        values = [value for _, value in scores[number]]
+        return sum(values) / len(values), values[0]
+
+    lines = ["재확인 (평균 점수 순)"]
+    for number in sorted(scores, key=rank, reverse=True):
+        each = ", ".join(f"시드 {seed}: {value:.1f}" for seed, value in scores[number])
+        lines.append(f"t{number:03d} 평균 {rank(number)[0]:.1f} ({each})")
+    done = source.get_trials(states=(optuna.trial.TrialState.COMPLETE,))
+    top = sorted(done, key=lambda t: t.value or 0, reverse=True)[:CONFIRMED_TOP]
+    missing = sorted(trial.number for trial in top if trial.number not in scores)
+    if missing:
+        names = ", ".join(f"t{number:03d}" for number in missing)
+        lines.append(f"상위 {CONFIRMED_TOP}개 중 재확인이 끝나지 않은 시도: {names}")
+    return "\n".join(lines)
 
 
 def report(study: optuna.Study, top: int = 10) -> str:
@@ -449,6 +500,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--checkpoint-root", type=Path, default=CHECKPOINT_ROOT / "optuna")
     parser.add_argument("--wandb", choices=("online", "offline", "disabled"), default="online")
     parser.add_argument("--report", action="store_true", help="실험하지 않고 상위 시도를 찍는다")
+    parser.add_argument(
+        "--confirm",
+        type=int,
+        nargs="+",
+        metavar="TRIAL",
+        help="미니: 이 번호의 끝난 시도를 --seed 로 다시 학습한다",
+    )
     args = parser.parse_args(argv)
     mini = args.game == MINI
     args.study = args.study or (MINI_STUDY_NAME if mini else STUDY_NAME)
@@ -456,11 +514,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.budget = args.budget or (MINI_BUDGET if mini else BUDGET)
     if min(args.trials, args.budget) < 1:
         parser.error("--trials 와 --budget 은 1 이상이다")
+    if args.confirm and not mini:
+        parser.error("--confirm 은 미니에만 있다")
 
     storage = open_storage(args.journal)
     if args.report:
-        print(report(optuna.load_study(study_name=args.study, storage=storage)))
+        study = optuna.load_study(study_name=args.study, storage=storage)
+        print(report(study))
+        name = confirm_study_name(args.study)
+        if name in optuna.get_all_study_names(storage):
+            confirmation = optuna.load_study(study_name=name, storage=storage)
+            print(confirmation_report(study, confirmation))
         return 0
+    if args.confirm:
+        return _confirm_mini(parser, args, storage)
     study = optuna.create_study(
         study_name=args.study,
         storage=storage,
@@ -501,14 +568,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def _optimize_mini(
-    parser: argparse.ArgumentParser, args: argparse.Namespace, study: optuna.Study
-) -> int:
+def _panel_scorer(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> tuple[str, Callable[[Path, str, Sequence[str]], Mapping[str, float]]]:
     panel = MINI_PANEL
     if args.panel_checkpoint is not None:
         panel = Panel(args.panel_checkpoint, panel.checkpoint_method, panel.checkpoint_sha256)
     try:
-        fingerprint, score = panel_scorer(
+        return panel_scorer(
             SETUPS[MINI],
             panel,
             simulations=SETUPS[MINI].evaluation_simulations,
@@ -516,13 +583,26 @@ def _optimize_mini(
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    # 상대 패널이나 방식이 다른 시도는 한 study 에서 견줄 수 없다.
-    for name, value in (("panel", fingerprint), ("method", args.method)):
+
+
+def _keep_the_same(
+    parser: argparse.ArgumentParser, study: optuna.Study, values: Mapping[str, Any]
+) -> None:
+    """study 에 처음 값을 남기고, 다음부터 다르면 멈춘다. 다른 값의 시도는 한 study 에서 견줄 수
+    없다."""
+    for name, value in values.items():
         saved = study.user_attrs.get(name)
         if saved is None:
             study.set_user_attr(name, value)
         elif saved != value:
-            parser.error(f"이 study 의 {name} 은 {saved} 이다 (지금 {value})")
+            parser.error(f"study {study.study_name} 의 {name} 은 {saved} 이다 (지금 {value})")
+
+
+def _optimize_mini(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, study: optuna.Study
+) -> int:
+    fingerprint, score = _panel_scorer(parser, args)
+    _keep_the_same(parser, study, {"panel": fingerprint, "method": args.method, "seed": args.seed})
     enqueue_first_trials(study, args.journal, first_trials(MINI, args.method))
     torch.set_num_threads(1)
     finished = (optuna.trial.TrialState.COMPLETE, optuna.trial.TrialState.PRUNED)
@@ -536,6 +616,59 @@ def _optimize_mini(
             catch=(RuntimeError,),
         )
     print(report(study))
+    return 0
+
+
+def _confirm_mini(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, storage: JournalStorage
+) -> int:
+    """`args.confirm` 의 시도를 다른 시드로 다시 돌린다. 작업자마다 넣은 수만큼만 돌려, 함께 도는
+    작업자가 있어도 새 값을 뽑지 않는다."""
+    if args.study not in optuna.get_all_study_names(storage):
+        parser.error(f"study 가 없다: {args.study}")
+    source = optuna.load_study(study_name=args.study, storage=storage)
+    complete = {
+        trial.number: trial
+        for trial in source.get_trials(states=(optuna.trial.TrialState.COMPLETE,))
+    }
+    unfinished = [number for number in args.confirm if number not in complete]
+    if unfinished:
+        parser.error(f"끝난 시도가 아니다: {unfinished}")
+    if "seed" not in source.user_attrs:
+        parser.error(f"study {args.study} 에 학습 시드 기록이 없다")
+    if args.seed == source.user_attrs["seed"]:
+        parser.error(f"--seed 는 원래 study 의 시드({args.seed})와 달라야 한다")
+    fingerprint, score = _panel_scorer(parser, args)
+    shared = {"budget": args.budget, "panel": fingerprint, "method": args.method}
+    _keep_the_same(parser, source, shared)
+    study = optuna.create_study(
+        study_name=confirm_study_name(args.study),
+        storage=storage,
+        direction="maximize",
+        load_if_exists=True,
+        pruner=optuna.pruners.NopPruner(),
+    )
+    _keep_the_same(parser, study, {**shared, "seed": args.seed})
+    done = {
+        trial.user_attrs["source"]
+        for trial in study.get_trials(states=(optuna.trial.TrialState.COMPLETE,))
+    }
+    repeated = sorted(n for n in set(args.confirm) if n in done or args.confirm.count(n) > 1)
+    if repeated:
+        parser.error(f"재확인은 시도마다 한 번이다: {repeated}")
+    # 멈춘 작업자가 넣어 둔 시도가 있으면 다시 넣지 않고 그것을 돌린다.
+    waiting = {
+        trial.user_attrs["source"]
+        for trial in study.get_trials(states=(optuna.trial.TrialState.WAITING,))
+    }
+    for number in args.confirm:
+        if number not in waiting:
+            study.enqueue_trial(
+                complete[number].params, user_attrs={"source": number, "seed": args.seed}
+            )
+    torch.set_num_threads(1)
+    study.optimize(_mini_objective(args, score), n_trials=len(args.confirm), catch=(RuntimeError,))
+    print(confirmation_report(source, study))
     return 0
 
 

@@ -136,11 +136,13 @@ class FakeRun:
 
 def fake_world(monkeypatch: pytest.MonkeyPatch, score) -> dict:
     """풀이·학습·채점·wandb 를 가짜로 바꾼다. `score(trial 번호, 세대)` 가 통과 수다."""
-    world: dict[str, Any] = {"runs": [], "setups": [], "graded": []}
+    world: dict[str, Any] = {"runs": [], "setups": [], "graded": [], "seeds": []}
 
     def fake_train(setup: Any, *, logger, generations, checkpoint_dir, **options: Any) -> None:
         world["setups"].append((setup, generations))
         checkpoint_dir.mkdir(parents=True)
+        world["seeds"].append(options["seed"])
+        (checkpoint_dir / "resume.pt").touch()
         every = setup.training.checkpoint_every
         for generation in range(1, generations + 1):
             if generation % every == 0 or generation == generations:
@@ -369,3 +371,212 @@ def test_a_mini_study_refuses_another_panel(
 
     with pytest.raises(SystemExit):
         optimize.main(["--game", "mini-gungi", "--trials", "2", *arguments(tmp_path)])
+
+
+def fake_panel(monkeypatch: pytest.MonkeyPatch, points) -> None:
+    """상대 패널 채점을 가짜로 바꾼다. `points(체크포인트 폴더)` 가 승점의 합이다."""
+    monkeypatch.setattr(
+        optimize,
+        "panel_scorer",
+        lambda setup, panel, **options: (
+            "panel-fingerprint",
+            lambda path, method, names: {"total": points(path.parent)},
+        ),
+    )
+
+
+def mini_arguments(tmp_path: Path, *more: str) -> list[str]:
+    return ["--game", "mini-gungi", *arguments(tmp_path, *more)]
+
+
+def load(tmp_path: Path, name: str) -> optuna.Study:
+    return optuna.load_study(study_name=name, storage=open_storage(tmp_path / "journal.log"))
+
+
+def test_a_mini_trial_leaves_only_the_final_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_world(monkeypatch, lambda number, generation: 0)
+    fake_panel(monkeypatch, lambda directory: 1.0)
+
+    optimize.main(mini_arguments(tmp_path, "--trials", "1"))
+
+    [trial] = load(tmp_path, "mini-optuna").trials
+    [kept] = Path(trial.user_attrs["checkpoint_dir"]).glob("*.pt")
+    assert kept.name == f"generation-{trial.user_attrs['generations']:04d}.pt"
+
+
+def test_confirming_reruns_the_chosen_trials_with_another_seed_without_pruning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = fake_world(monkeypatch, lambda number, generation: 0)
+    scores = {"value": 300.0}
+    fake_panel(monkeypatch, lambda directory: scores["value"])
+    optimize.main(mini_arguments(tmp_path, "--trials", "2"))
+    source = load(tmp_path, "mini-optuna")
+    # 다른 시드의 점수가 낮아도 끝까지 돈다.
+    scores["value"] = 100.0
+
+    assert optimize.main(mini_arguments(tmp_path, "--confirm", "1", "0", "--seed", "1")) == 0
+
+    confirmed = load(tmp_path, "mini-optuna-confirm").trials
+    assert [t.state.name for t in confirmed] == ["COMPLETE", "COMPLETE"]
+    assert [t.user_attrs["source"] for t in confirmed] == [1, 0]
+    assert [t.params for t in confirmed] == [source.trials[1].params, source.trials[0].params]
+    assert world["seeds"] == [0, 0, 1, 1]
+    # 원래 study 는 그대로다.
+    assert len(load(tmp_path, "mini-optuna").trials) == 2
+
+    capsys.readouterr()
+    optimize.main(mini_arguments(tmp_path, "--report"))
+
+    output = capsys.readouterr().out
+    assert "t001 평균 200.0 (시드 0: 300.0, 시드 1: 100.0)" in output
+
+
+def test_the_confirmation_table_puts_the_highest_mean_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_world(monkeypatch, lambda number, generation: 0)
+    scores = {"value": 0.0}
+    fake_panel(monkeypatch, lambda directory: scores["value"])
+    for total, value in ((1, 300.0), (2, 280.0)):
+        scores["value"] = value
+        optimize.main(mini_arguments(tmp_path, "--trials", str(total)))
+    for number, value in (("0", 100.0), ("1", 260.0)):
+        scores["value"] = value
+        optimize.main(mini_arguments(tmp_path, "--confirm", number, "--seed", "1"))
+    capsys.readouterr()
+
+    optimize.main(mini_arguments(tmp_path, "--report"))
+
+    table = capsys.readouterr().out.split("재확인")[1]
+    assert table.index("t001 평균 270.0") < table.index("t000 평균 200.0")
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        # 같은 시드는 확인이 아니다.
+        ("--confirm", "0"),
+        # 끝나지 않았거나 없는 시도.
+        ("--confirm", "7", "--seed", "1"),
+        # 계산량이 다르면 견줄 수 없다.
+        ("--confirm", "0", "--seed", "1", "--budget", "800000"),
+        ("--confirm", "0", "--seed", "1", "--method", "puct"),
+    ],
+)
+def test_a_confirmation_that_cannot_be_compared_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, more: tuple[str, ...]
+) -> None:
+    fake_world(monkeypatch, lambda number, generation: 0)
+    fake_panel(monkeypatch, lambda directory: 1.0)
+    optimize.main(mini_arguments(tmp_path, "--trials", "1"))
+
+    with pytest.raises(SystemExit):
+        optimize.main(mini_arguments(tmp_path, *more))
+
+    with pytest.raises(KeyError):
+        load(tmp_path, "mini-optuna-confirm")
+
+
+def test_a_mini_study_refuses_another_training_seed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_world(monkeypatch, lambda number, generation: 0)
+    fake_panel(monkeypatch, lambda directory: 1.0)
+    optimize.main(mini_arguments(tmp_path, "--trials", "1"))
+
+    with pytest.raises(SystemExit):
+        optimize.main(mini_arguments(tmp_path, "--trials", "2", "--seed", "1"))
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        # 같은 설정을 두 번 평균에 넣지 않는다.
+        ("--confirm", "0", "--seed", "1"),
+        ("--confirm", "1", "1", "--seed", "1"),
+        # 재확인은 시드 하나로 한다. 시도마다 표본이 달라지면 평균을 견줄 수 없다.
+        ("--confirm", "1", "--seed", "2"),
+    ],
+)
+def test_every_trial_is_confirmed_once_with_one_seed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, more: tuple[str, ...]
+) -> None:
+    fake_world(monkeypatch, lambda number, generation: 0)
+    fake_panel(monkeypatch, lambda directory: 1.0)
+    optimize.main(mini_arguments(tmp_path, "--trials", "2"))
+    optimize.main(mini_arguments(tmp_path, "--confirm", "0", "--seed", "1"))
+
+    with pytest.raises(SystemExit):
+        optimize.main(mini_arguments(tmp_path, *more))
+
+    assert len(load(tmp_path, "mini-optuna-confirm").trials) == 1
+
+
+def test_a_study_without_a_recorded_seed_is_not_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_world(monkeypatch, lambda number, generation: 0)
+    fake_panel(monkeypatch, lambda directory: 1.0)
+    study = optuna.create_study(
+        study_name="mini-optuna",
+        storage=open_storage(tmp_path / "journal.log"),
+        direction="maximize",
+    )
+    trial = study.ask()
+    study.tell(trial, 1.0)
+
+    with pytest.raises(SystemExit):
+        optimize.main(mini_arguments(tmp_path, "--confirm", "0", "--seed", "1"))
+
+
+def test_a_confirmation_left_waiting_by_a_stopped_worker_is_not_queued_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_world(monkeypatch, lambda number, generation: 0)
+    fake_panel(monkeypatch, lambda directory: 1.0)
+    optimize.main(mini_arguments(tmp_path, "--trials", "1"))
+    params = load(tmp_path, "mini-optuna").trials[0].params
+    optuna.create_study(
+        study_name="mini-optuna-confirm",
+        storage=open_storage(tmp_path / "journal.log"),
+        direction="maximize",
+    ).enqueue_trial(params, user_attrs={"source": 0, "seed": 1})
+
+    optimize.main(mini_arguments(tmp_path, "--confirm", "0", "--seed", "1"))
+
+    [trial] = load(tmp_path, "mini-optuna-confirm").trials
+    assert trial.state.name == "COMPLETE"
+
+
+def test_the_confirmation_report_names_the_top_trials_still_unconfirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_world(monkeypatch, lambda number, generation: 0)
+    scores = {"value": 0.0}
+    fake_panel(monkeypatch, lambda directory: scores["value"])
+    for total, value in enumerate((100.0, 400.0, 300.0, 200.0), start=1):
+        scores["value"] = value
+        optimize.main(mini_arguments(tmp_path, "--trials", str(total)))
+    capsys.readouterr()
+
+    optimize.main(mini_arguments(tmp_path, "--confirm", "2", "--seed", "1"))
+
+    assert "상위 3개 중 재확인이 끝나지 않은 시도: t001, t003" in capsys.readouterr().out
+
+
+def test_a_failed_mini_trial_does_not_keep_the_resume_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_world(monkeypatch, lambda number, generation: 0)
+
+    def broken(directory: Path) -> float:
+        raise RuntimeError("GPU 가 없다")
+
+    fake_panel(monkeypatch, broken)
+
+    optimize.main(mini_arguments(tmp_path, "--trials", "1"))
+
+    assert not list((tmp_path / "checkpoints").rglob("resume.pt"))
