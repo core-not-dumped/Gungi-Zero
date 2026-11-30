@@ -6,7 +6,7 @@
 
 **결정:** ADR-0010 "상대 패널", "Optuna"
 
-**Status:** 실행 중 (2026-11-30 시작)
+**Status:** ready-for-agent — 코드와 상대 패널이 준비됐다(티켓 01). 이틀 실행은 새 세션에서 한다 (2026-11-30)
 
 - [x] `scripts.optimize` 에 `--game`. 게임마다 채점·범위·journal(`optuna/mini.journal`)·계산량 기본값이 다르다. 나노 경로는 결과가 바뀌지 않는다(`tests/test_optimize.py`)
 - [x] 미니 범위: lr, 세대당 학습 스텝, 학습 탐색 횟수, 신경망(4×64, 6×64, 6×96). PUCT 면 c_puct·ε. 범위의 근거를 도움말이나 `docs/hyperparameter-search.md` 에 적는다

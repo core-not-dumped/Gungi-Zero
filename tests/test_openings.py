@@ -1,8 +1,12 @@
 """풀지 못하는 게임의 시작 판."""
 
+import random
+
 import pytest
 
 from eval.openings import balanced_openings, forced_result
+from games.base import Game, MoveT, PositionT
+from games.mini_gungi import MINI_GUNGI, Gungi
 from games.tictactoe import TicTacToe
 
 GAME = TicTacToe()
@@ -84,17 +88,17 @@ def full_result(game, position, depth: int) -> int:
     )
 
 
+def check_pruning_along_a_random_walk(game: Game[PositionT, MoveT], depth: int, seed: int) -> None:
+    rng = random.Random(seed)
+    position = game.initial_position()
+    for _ in range(rng.randint(1, 6)):
+        if game.outcome(position) is not None:
+            break
+        position = game.apply_move(position, rng.choice(game.legal_moves(position)))
+        assert forced_result(game, position, depth) == full_result(game, position, depth)
+
+
 @pytest.mark.parametrize("seed", range(5))
 def test_pruning_gives_the_full_result(seed: int) -> None:
-    import random
-
-    from games.mini_gungi import MINI_GUNGI, Gungi
-
-    for game, depth in ((GAME, 4), (Gungi(MINI_GUNGI), 2)):
-        rng = random.Random(seed)
-        position = game.initial_position()
-        for _ in range(rng.randint(1, 6)):
-            if game.outcome(position) is not None:
-                break
-            position = game.apply_move(position, rng.choice(game.legal_moves(position)))
-            assert forced_result(game, position, depth) == full_result(game, position, depth)
+    check_pruning_along_a_random_walk(GAME, 4, seed)
+    check_pruning_along_a_random_walk(Gungi(MINI_GUNGI), 2, seed)

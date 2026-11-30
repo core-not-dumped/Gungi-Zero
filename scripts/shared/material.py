@@ -36,8 +36,9 @@ PIECE_VALUE_CANDIDATES: dict[str, Mapping[PieceType, float]] = {
     "1-3-6": piece_values(1.0, 3.0, 6.0),
     "1-4-7": piece_values(1.0, 4.0, 7.0),
 }
-# 탐색 AI 가 쓰는 가치표. ADR-0011 의 배치에서 리그가 고른 1-3-6 이다 (2026-11-30, ADR-0010). 1-4-7 과
-# 같은 수를 두어 동점이었고 목록의 앞이라 골랐다. 처음 안 1-3-5 와는 2점 차이(잡음 수준)였다.
+# 탐색 AI 가 쓰는 가치표. ADR-0011 의 배치에서 리그가 고른 1-3-6 이다 (2026-11-30, ADR-0010).
+# 1-4-7 과 같은 수를 두어 동점이었고 목록의 앞이라 골랐다. 처음 안 1-3-5 와는 2점 차이(잡음
+# 수준)였다.
 PIECE_VALUES: Mapping[PieceType, float] = PIECE_VALUE_CANDIDATES["1-3-6"]
 
 
