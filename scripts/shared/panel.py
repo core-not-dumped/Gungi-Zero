@@ -54,12 +54,12 @@ class Panel:
 
 
 # 티켓 02 의 짧은 학습에서 고른 방식의 마지막 세대 (ADR-0010). 경로는 저장소 기준이다(git 제외).
-# **비어 있다**: 배치가 바뀌어(ADR-0011) 이전 배치로 학습한 세대는 쓰지 않는다. 티켓 02 를 다시 돌린 뒤
-# 경로와 sha256 을 넣는다. 그 전에는 파일과 맞지 않아 `panel_scorer` 가 멈춘다.
+# ADR-0011 의 배치로 다시 돌린 짧은 학습(Gumbel, 시드 0)의 50세대 (2026-11-30). Optuna 를 시작하면
+# 바꾸지 않는다.
 MINI_PANEL = Panel(
-    Path("checkpoints/mini-short-gumbel/generation-0050.pt"),
+    Path("checkpoints/mini-short-adr11-gumbel/generation-0050.pt"),
     "gumbel",
-    "unset",
+    "430007595465701b343aa50bd136c0b8f85e404800f01dd37dee44d0805aa51b",
 )
 
 
