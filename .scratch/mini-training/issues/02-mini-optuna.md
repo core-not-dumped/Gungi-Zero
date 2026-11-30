@@ -55,3 +55,8 @@ ADR-0010 에 적었다. 시도가 끝나면(실패 포함) `resume.pt` 도 지�
 2026-11-30 17:23 (에이전트, 소유자 요청). 작업자 창 4개를 숨겼다(다시 띄우지 않았다). 닫을 창이 보이지
 않으므로 멈출 때는 PowerShell 에서 다음을 실행한다.
 `Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object CommandLine -match 'mini-worker' | ForEach-Object { taskkill /T /F /PID $_.ProcessId }`
+
+2026-11-30 17:36 (에이전트, 소유자 요청). 위의 실행을 끝난 시도 없이 멈췄다. 탐색 값을 8개로 넓혔다(판 수,
+버퍼, 초기 국면 시작 비율, c_scale 추가, 탐색 32~200). 범위와 근거는 ADR-0010 의 "Optuna". 옛 journal 과
+기록은 `optuna/mini.journal.4values-20261130`, `mini-worker-<번호>.4values.log` 다. 버퍼가 큰 시도가 메모리를
+넘기면 그 시도만 실패한다.

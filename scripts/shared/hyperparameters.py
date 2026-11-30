@@ -65,7 +65,8 @@ from ai.resnet import ResNetConfig
 from ai.self_play import SelfPlayConfig
 from ai.training import TrainingConfig
 
-# Gumbel 탐색 방식의 고유 값 (ADR-0009). mctx `gumbel_muzero_policy` 의 기본값이고 튜닝하지 않는다.
+# Gumbel 탐색 방식의 고유 값 (ADR-0009). mctx `gumbel_muzero_policy` 의 기본값이다. 5단계의 미니
+# Optuna 만 자가 대국의 c_scale 을 바꾼다 (ADR-0010). 평가의 값은 바꾸지 않는다.
 # 게임마다 같다. Gumbel 로 고르면 자가 대국은 이 값으로, 평가는 노이즈를 끈 `EVALUATION_GUMBEL`
 # 로 둔다. 탐색 횟수와 c_puct 밖의 PUCT 고유 값(루트 노이즈, temperature 수)은 쓰지 않는다.
 GUMBEL = GumbelConfig(considered=16, c_visit=50.0, c_scale=0.1, gumbel_scale=1.0)

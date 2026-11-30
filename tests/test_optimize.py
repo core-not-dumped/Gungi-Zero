@@ -285,7 +285,7 @@ def test_the_mini_ranges_and_the_method_values() -> None:
 
     study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=0))
     seen: dict[str, list] = {}
-    for _ in range(200):
+    for _ in range(600):
         trial = study.ask()
         suggest_mini(trial, "gumbel")
         for name, value in trial.params.items():
@@ -295,17 +295,26 @@ def test_the_mini_ranges_and_the_method_values() -> None:
     bounds = {
         "learning_rate": (1e-4, 3e-3),
         "steps_per_generation": (50, 400),
-        "simulations": (50, 200),
+        "simulations": (32, 200),
+        "episodes_per_generation": (50, 300),
+        "buffer_generations": (5, 40),
+        "initial_start_fraction": (0.1, 0.9),
+        "c_scale": (0.03, 1.0),
     }
     for name, (low, high) in bounds.items():
         assert low <= min(seen[name]) <= max(seen[name]) <= high, name
     assert set(seen) == set(bounds) | {"network"}
+    assert all(value % 4 == 0 for value in seen["simulations"])
+    assert all(value % 50 == 0 for value in seen["episodes_per_generation"])
+    # PUCT 에는 Gumbel 의 값(c_scale)과 시작 판 섞기가 없다 (ADR-0010).
     puct = suggest_mini(
         optuna.trial.FixedTrial(
             {
                 "learning_rate": 1e-3,
                 "steps_per_generation": 200,
                 "simulations": 100,
+                "episodes_per_generation": 150,
+                "buffer_generations": 20,
                 "c_puct": 1.5,
                 "dirichlet_epsilon": 0.2,
                 "network": "6x64",
@@ -315,7 +324,45 @@ def test_the_mini_ranges_and_the_method_values() -> None:
     )
     setup = optimize.apply_overrides(SETUPS["mini-gungi"], puct)
     assert setup.training.self_play.c_puct == 1.5
-    assert setup.training.episodes_per_generation == 100
+    assert setup.initial_start_fraction == 1
+    assert setup.training.episodes_per_generation == 150
+
+
+def test_every_gumbel_mini_value_reaches_the_self_play_setup() -> None:
+    from scripts.optimize import suggest_mini
+    from scripts.shared.hyperparameters import EVALUATION_GUMBEL
+
+    chosen = {
+        "learning_rate": 5e-4,
+        "steps_per_generation": 120,
+        "simulations": 64,
+        "episodes_per_generation": 250,
+        "buffer_generations": 32,
+        "initial_start_fraction": 0.6,
+        "c_scale": 0.5,
+        "network": "6x96",
+    }
+
+    setup = optimize.apply_overrides(
+        SETUPS["mini-gungi"], suggest_mini(optuna.trial.FixedTrial(chosen), "gumbel")
+    )
+
+    training = setup.training
+    assert (training.learning_rate, training.steps_per_generation) == (5e-4, 120)
+    assert (training.episodes_per_generation, training.buffer_generations) == (250, 32)
+    assert training.self_play.simulations == 64
+    assert training.self_play.gumbel is not None
+    assert training.self_play.gumbel.c_scale == 0.5
+    assert setup.initial_start_fraction == 0.6
+    assert setup.start_walk_plies == (0, 8)
+    assert (setup.network.blocks, setup.network.channels) == (6, 96)
+    # 평가와 상대 패널의 값은 시도와 상관없다.
+    assert EVALUATION_GUMBEL.c_scale == 0.1
+
+
+def test_c_scale_is_refused_for_a_search_without_it() -> None:
+    with pytest.raises(ValueError, match="c_scale"):
+        optimize.apply_overrides(SETUPS["mini-gungi"], {"c_scale": 0.5})
 
 
 def test_a_mini_trial_is_scored_by_the_panel_and_pruned_on_the_cheap_opponents(
@@ -346,10 +393,20 @@ def test_a_mini_trial_is_scored_by_the_panel_and_pruned_on_the_cheap_opponents(
     assert study.user_attrs["panel"] == "panel-fingerprint"
     assert study.user_attrs["method"] == "gumbel"
     # 첫 시도는 옮겨 온 값이다.
-    assert trial.params["steps_per_generation"] == 200
+    assert trial.params == {
+        "learning_rate": 1e-3,
+        "steps_per_generation": 200,
+        "simulations": 100,
+        "episodes_per_generation": 100,
+        "buffer_generations": 10,
+        "initial_start_fraction": 0.25,
+        "c_scale": 0.1,
+        "network": "4x64",
+    }
     [(setup, generations)] = world["setups"]
     assert setup.training.self_play.gumbel is not None
     assert setup.start_walk_plies == (0, 8)
+    assert generations == generations_for(400_000, 100, 100)
     _, reports, final = report_schedule(generations)
     assert [g for g, names in asked if names == CHEAP_OPPONENTS] == [g for _, g in reports]
     assert [g for g, names in asked if names == PANEL_OPPONENTS] == final
@@ -580,3 +637,65 @@ def test_a_failed_mini_trial_does_not_keep_the_resume_file(
     optimize.main(mini_arguments(tmp_path, "--trials", "1"))
 
     assert not list((tmp_path / "checkpoints").rglob("resume.pt"))
+
+
+def test_the_budget_counts_the_games_of_each_mini_trial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = fake_world(monkeypatch, lambda number, generation: 0)
+    fake_panel(monkeypatch, lambda directory: 1.0)
+
+    optimize.main(mini_arguments(tmp_path, "--trials", "4"))
+
+    sizes = set()
+    for setup, generations in world["setups"]:
+        episodes = setup.training.episodes_per_generation
+        sizes.add(episodes)
+        assert generations == generations_for(
+            400_000, episodes, setup.training.self_play.simulations
+        )
+    assert len(sizes) > 1
+
+
+def test_a_mini_trial_out_of_memory_fails_and_the_worker_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_world(monkeypatch, lambda number, generation: 0)
+    calls: list[int] = []
+
+    def points(directory: Path) -> float:
+        calls.append(1)
+        if len(calls) == 1:
+            raise MemoryError("버퍼가 크다")
+        return 1.0
+
+    fake_panel(monkeypatch, points)
+
+    optimize.main(mini_arguments(tmp_path, "--trials", "1"))
+
+    states = [t.state.name for t in load(tmp_path, "mini-optuna").trials]
+    assert states == ["FAIL", "COMPLETE"]
+
+
+@pytest.mark.parametrize("error", [OSError("페이징 파일이 작다"), ConnectionError("wandb")])
+def test_a_mini_trial_that_cannot_start_fails_and_the_worker_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    world = fake_world(monkeypatch, lambda number, generation: 0)
+    fake_panel(monkeypatch, lambda directory: 1.0)
+    calls: list[int] = []
+
+    def flaky(*args: Any, **kwargs: Any) -> FakeRun:
+        calls.append(1)
+        if len(calls) == 1:
+            raise error
+        run = FakeRun()
+        world["runs"].append(run)
+        return run
+
+    monkeypatch.setattr(optimize, "start_wandb", flaky)
+
+    optimize.main(mini_arguments(tmp_path, "--trials", "1"))
+
+    states = [t.state.name for t in load(tmp_path, "mini-optuna").trials]
+    assert states == ["FAIL", "COMPLETE"]

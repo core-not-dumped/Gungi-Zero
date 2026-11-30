@@ -32,6 +32,8 @@ _REALS = (
     "dirichlet_alpha",
     "dirichlet_epsilon",
     "initial_start_fraction",
+    # Gumbel 자가 대국의 Q 배율. 평가(`EVALUATION_GUMBEL`)는 바꾸지 않는다.
+    "c_scale",
 )
 # 덮어쓸 수 있는 이름 → 값의 자료형.
 OVERRIDABLE: dict[str, type] = {
@@ -48,7 +50,7 @@ def apply_overrides(setup: GameSetup, overrides: Mapping[str, Any]) -> GameSetup
     """`setup` 에서 `overrides` 의 값만 바꾼 설정. 모르는 이름이나 탐색 방식은 `ValueError` 다.
 
     `method` 는 탐색 방식만 바꾸고(`with_method`), 나머지 값은 바꾼 설정 위에 덮어쓴다. Gumbel 에
-    루트 노이즈나 temperature 수를 주면 `ValueError` 다.
+    루트 노이즈나 temperature 수를 주면, PUCT 에 `c_scale` 을 주면 `ValueError` 다.
     """
     unknown = sorted(set(overrides) - set(OVERRIDABLE))
     if unknown:
@@ -66,7 +68,14 @@ def apply_overrides(setup: GameSetup, overrides: Mapping[str, Any]) -> GameSetup
         if noise is None:
             raise ValueError(f"루트 노이즈가 없는 탐색 방식이다: {sorted(noise_overrides)}")
         noise = replace(noise, **noise_overrides)
-    self_play = replace(setup.training.self_play, root_noise=noise, **chosen(SelfPlayConfig))
+    gumbel = setup.training.self_play.gumbel
+    if "c_scale" in overrides:
+        if gumbel is None:
+            raise ValueError("c_scale 은 Gumbel 탐색의 값이다")
+        gumbel = replace(gumbel, c_scale=overrides["c_scale"])
+    self_play = replace(
+        setup.training.self_play, root_noise=noise, gumbel=gumbel, **chosen(SelfPlayConfig)
+    )
     training = replace(setup.training, self_play=self_play, **chosen(TrainingConfig))
     return replace(
         setup,

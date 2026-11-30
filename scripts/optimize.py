@@ -22,9 +22,9 @@ study 전체에서 끝낸(완료와 중단) 시도의 수이고, 함께 돌던 �
 
 ## 미니 (ADR-0010)
 
-- 탐색 방식은 `MINI_METHOD`(티켓 01 의 짧은 학습에서 확인한 것)이고, 판 수·버퍼·배치는 옮겨 온
-  값으로 고정한다.
-  고르는 값은 lr, 세대당 학습 스텝, 학습 탐색 횟수, 신경망이다. PUCT 면 c_puct·ε 를 더한다.
+- 탐색 방식은 `MINI_METHOD`(티켓 01 의 짧은 학습에서 확인한 것)이다. 고르는 값은 lr, 세대당 학습
+  스텝, 학습 탐색 횟수, 세대당 판 수, 버퍼, 신경망이다. Gumbel 이면 자가 대국의 초기 국면 시작
+  비율과 c_scale 을, PUCT 면 c_puct·ε 를 더한다. 배치와 평가의 값은 고정이다.
 - 점수는 연습 시작 판 50개에서 상대 패널(`scripts.shared.panel`)과 둔 승점의 합이다(최대 500).
   중간 보고(25·50·75%)는 신경망이 아닌 네 상대(랜덤 AI, 탐색 AI 깊이 1·2·3, 최대 400)로만 매긴다 —
   다섯 번째 상대(신경망)는 한 판씩 두어 느리다. 마지막 점수는 끝의 체크포인트 셋에서 패널 전체의
@@ -84,6 +84,8 @@ MINIMUM_GENERATIONS = 4
 NETWORKS = {"4x64": (4, 64), "6x64": (6, 64), "6x96": (6, 96)}
 # 중간 중단: 이만큼 끝난 시도가 쌓인 뒤부터, 같은 지점의 중앙값보다 낮으면 중단한다.
 PRUNER_STARTUP_TRIALS = 8
+# 미니는 이틀을 혼자 돈다. 어떤 오류든(메모리, 작업자 프로세스, wandb 통신) 그 시도만 실패로 둔다.
+MINI_CAUGHT = (Exception,)
 # 한 작업자에서 이만큼 잇달아 실패하면 설정이 아니라 실행 환경의 문제로 보고 멈춘다.
 FAILURES_IN_A_ROW = 3
 # 다른 시드로 재확인하는 상위 시도의 수 (ADR-0010).
@@ -135,23 +137,39 @@ def suggest(trial: optuna.trial.BaseTrial) -> dict[str, float]:
 
 
 MINI_FIRST_TRIALS: tuple[dict[str, Any], ...] = (
-    # 옮겨 온 값 (`MINI_GUNGI_*`).
-    {"simulations": 100, "steps_per_generation": 200, "learning_rate": 1e-3, "network": "4x64"},
+    # 옮겨 온 값 (`MINI_GUNGI_*`, `GUMBEL`).
+    {
+        "simulations": 100,
+        "steps_per_generation": 200,
+        "learning_rate": 1e-3,
+        "episodes_per_generation": 100,
+        "buffer_generations": 10,
+        "network": "4x64",
+    },
 )
-# PUCT 로 미니를 튜닝하면 처음 설정에 더하는 값.
-_MINI_FIRST_PUCT = {"c_puct": 1.25, "dirichlet_epsilon": 0.25}
+# 방식마다 처음 설정에 더하는 값.
+_MINI_FIRST_BY_METHOD: dict[str, dict[str, float]] = {
+    "gumbel": {"initial_start_fraction": 0.25, "c_scale": 0.1},
+    "puct": {"c_puct": 1.25, "dirichlet_epsilon": 0.25},
+}
 
 
 def suggest_mini(trial: optuna.trial.BaseTrial, method: str = MINI_METHOD) -> dict[str, Any]:
-    """미니 시도의 값 (ADR-0010). 범위는 옮겨 온 값(lr 1e-3, 스텝 200, 탐색 100, 4x64)을 가운데쯤에
-    두고 나노의 범위(`docs/hyperparameter-search.md`)에서 넓혔다. 나노 t056 의 lr 1e-3 이 범위
-    끝이었다."""
+    """미니 시도의 값 (ADR-0010). 범위는 옮겨 온 값(lr 1e-3, 스텝 200, 탐색 100, 판 100, 버퍼 10,
+    4x64)을 두고 나노의 범위(`docs/hyperparameter-search.md`)에서 넓혔다. 나노 t056 의 lr 1e-3 이
+    범위 끝이었다. 탐색의 아래 끝 32 는 나노의 상위 설정이 범위 아래에 몰렸고 4단계의 Gumbel 이 32
+    에서도 강했기 때문이다. c_scale 은 mctx 기본 0.1 과 논문의 1.0 을 안에 둔다."""
     values: dict[str, Any] = {
         "method": method,
         "learning_rate": trial.suggest_float("learning_rate", 1e-4, 3e-3, log=True),
         "steps_per_generation": trial.suggest_int("steps_per_generation", 50, 400, log=True),
-        "simulations": trial.suggest_int("simulations", 50, 200, step=25),
+        "simulations": trial.suggest_int("simulations", 32, 200, step=4),
+        "episodes_per_generation": trial.suggest_int("episodes_per_generation", 50, 300, step=50),
+        "buffer_generations": trial.suggest_int("buffer_generations", 5, 40),
     }
+    if method == "gumbel":
+        values["initial_start_fraction"] = trial.suggest_float("initial_start_fraction", 0.1, 0.9)
+        values["c_scale"] = trial.suggest_float("c_scale", 0.03, 1.0, log=True)
     if method == "puct":
         values["c_puct"] = trial.suggest_float("c_puct", 1.0, 3.0)
         values["dirichlet_epsilon"] = trial.suggest_float("dirichlet_epsilon", 0.15, 0.35)
@@ -162,8 +180,7 @@ def suggest_mini(trial: optuna.trial.BaseTrial, method: str = MINI_METHOD) -> di
 def first_trials(game: str, method: str = MINI_METHOD) -> tuple[dict[str, Any], ...]:
     if game == GAME:
         return FIRST_TRIALS
-    extra = _MINI_FIRST_PUCT if method == "puct" else {}
-    return tuple({**params, **extra} for params in MINI_FIRST_TRIALS)
+    return tuple({**params, **_MINI_FIRST_BY_METHOD[method]} for params in MINI_FIRST_TRIALS)
 
 
 def generations_for(budget: int, episodes: float, simulations: float) -> int:
@@ -215,10 +232,15 @@ def start_wandb(mode: Literal["online", "offline", "disabled"], study: str) -> A
 
 
 def run_name(number: int, params: Mapping[str, Any]) -> str:
-    if "buffer_generations" not in params:
+    # c_puct 와 temperature 수를 함께 고르는 것은 나노뿐이다.
+    if "exploration_moves" not in params:
+        gumbel = ""
+        if "c_scale" in params:
+            gumbel = f" 시작{params['initial_start_fraction']:.2f} c{params['c_scale']:.2g}"
         return (
-            f"mini t{number:03d} · 탐색{params['simulations']}"
-            f" 스텝{params['steps_per_generation']} lr{params['learning_rate']:.2g}"
+            f"mini t{number:03d} · 버퍼{params['buffer_generations']}"
+            f" 판{params['episodes_per_generation']} 탐색{params['simulations']}"
+            f" 스텝{params['steps_per_generation']} lr{params['learning_rate']:.2g}{gumbel}"
             f" · {params['network']}"
         )
     return (
@@ -344,11 +366,11 @@ def _mini_objective(
         # 재확인 시도는 넣을 때 정한 시드로 학습한다.
         seed = trial.user_attrs.get("seed", args.seed)
         overrides = suggest_mini(trial, args.method)
-        base = SETUPS[MINI]
-        episodes = base.training.episodes_per_generation
-        generations = generations_for(args.budget, episodes, overrides["simulations"])
+        generations = generations_for(
+            args.budget, overrides["episodes_per_generation"], overrides["simulations"]
+        )
         every, reports, final = report_schedule(generations)
-        setup = apply_overrides(base, {**overrides, "checkpoint_every": every})
+        setup = apply_overrides(SETUPS[MINI], {**overrides, "checkpoint_every": every})
         started = datetime.now()
         # 재확인 study 의 번호는 따로 매겨져, 폴더와 run 이름에 원래 번호와 시드를 쓴다.
         source = trial.user_attrs.get("source")
@@ -613,7 +635,7 @@ def _optimize_mini(
                 optuna.study.MaxTrialsCallback(args.trials, states=finished),
                 stop_after_failures(),
             ],
-            catch=(RuntimeError,),
+            catch=MINI_CAUGHT,
         )
     print(report(study))
     return 0
@@ -667,7 +689,7 @@ def _confirm_mini(
                 complete[number].params, user_attrs={"source": number, "seed": args.seed}
             )
     torch.set_num_threads(1)
-    study.optimize(_mini_objective(args, score), n_trials=len(args.confirm), catch=(RuntimeError,))
+    study.optimize(_mini_objective(args, score), n_trials=len(args.confirm), catch=MINI_CAUGHT)
     print(confirmation_report(source, study))
     return 0
 
