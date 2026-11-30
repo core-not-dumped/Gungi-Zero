@@ -1,12 +1,12 @@
-# 05: 미니 Optuna
+# 02: 미니 Optuna
 
-**What to build:** `scripts.optimize --game mini-gungi` 로 미니의 하이퍼파라미터를 찾는다. 점수는 연습 시작 판에서 상대 패널(랜덤 AI, 탐색 AI 깊이 1·2·3, 02 의 세대)을 상대로 한 승점의 합이다. 터미널 4개에서 이틀 돌리고, 상위 설정을 다른 시드로 확인해 하나를 고른다.
+**What to build:** `scripts.optimize --game mini-gungi` 로 미니의 하이퍼파라미터를 찾는다. 점수는 연습 시작 판에서 상대 패널(랜덤 AI, 탐색 AI 깊이 1·2·3, 01 의 짧은 학습 세대)을 상대로 한 승점의 합이다. 터미널 4개에서 이틀 돌리고, 상위 설정을 다른 시드로 확인해 하나를 고른다.
 
-**Blocked by:** 02
+**Blocked by:** 01 (Rust 판단)
 
 **결정:** ADR-0010 "상대 패널", "Optuna"
 
-**Status:** 코드만 만들고 실행하지 않음 — 02 가 소유자 결정을 기다린다 (2026-11-30)
+**Status:** 코드만 만들고 실행하지 않음 — 01 의 Rust 판단을 기다린다 (2026-11-30)
 
 - [x] `scripts.optimize` 에 `--game`. 게임마다 채점·범위·journal(`optuna/mini.journal`)·계산량 기본값이 다르다. 나노 경로는 결과가 바뀌지 않는다(`tests/test_optimize.py`)
 - [x] 미니 범위: lr, 세대당 학습 스텝, 학습 탐색 횟수, 신경망(4×64, 6×64, 6×96). PUCT 면 c_puct·ε. 범위의 근거를 도움말이나 `docs/hyperparameter-search.md` 에 적는다
@@ -21,7 +21,7 @@ spec: "Optuna" 18~21.
 
 ## Comments
 
-2026-11-30 (에이전트). 코드를 만들었고 이틀 실행은 시작하지 않았다(02 의 멈춤).
+2026-11-30 (에이전트). 코드를 만들었고 이틀 실행은 시작하지 않았다(그때 티켓 02, 지금 01 의 멈춤).
 
 - `scripts.optimize --game mini-gungi`: study `mini-optuna`, journal `optuna/mini.journal`, 방식
   `--method`(기본 gumbel). 나노 경로는 그대로다(`tests/test_optimize.py` 의 기존 테스트 통과).
