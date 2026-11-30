@@ -42,3 +42,12 @@ ADR-0010 에 적었다. 시도가 끝나면(실패 포함) `resume.pt` 도 지�
 같은 날 11:22~11:37 에 작업자 셋이 잠깐 돌다 멈췄다. `optuna/mini.journal` 에는 실패 1개(옮겨 온 값,
 25% 에서 280)와 "실행 중" 으로 남은 2개뿐이고, `seed` 기록이 없다. 이 journal 로 이어 하면 옮겨 온
 값이 다시 돌지 않으므로, 이틀 실행은 새 journal 로 시작한다.
+
+2026-11-30 17:14~17:15 (에이전트, 소유자 승인). 새 journal 로 이틀 실행을 시작했다. 커밋 9821edb 의 코드,
+작업자 창 4개(`optuna/mini-worker-<1~4>.cmd`, 기록 `optuna/mini-worker-<번호>.log`), `--trials 1000` 이라
+스스로 끝나지 않는다. 2026-12-02 17:15 뒤에 창 네 개를 닫아 멈춘다. 중간에 다시 띄울 때는 같은 `.cmd` 를
+연다(그때 "실행 중" 으로 남는 시도가 생긴다). 옛 journal 은 `optuna/mini.journal.aborted-20261130` 이다.
+17:19 에 넷 모두 학습 중이었고 GPU 메모리는 4.4/8.2GB 였다.
+
+남은 순서: 멈춘 뒤 `--game mini-gungi --report` → 상위 3개를 창마다 하나씩
+`--game mini-gungi --confirm <번호> --seed 1` → 평균이 가장 높은 설정을 `MINI_GUNGI_*` 에 넣는다.
