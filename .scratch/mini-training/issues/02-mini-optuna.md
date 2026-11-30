@@ -51,3 +51,7 @@ ADR-0010 에 적었다. 시도가 끝나면(실패 포함) `resume.pt` 도 지�
 
 남은 순서: 멈춘 뒤 `--game mini-gungi --report` → 상위 3개를 창마다 하나씩
 `--game mini-gungi --confirm <번호> --seed 1` → 평균이 가장 높은 설정을 `MINI_GUNGI_*` 에 넣는다.
+
+2026-11-30 17:23 (에이전트, 소유자 요청). 작업자 창 4개를 숨겼다(다시 띄우지 않았다). 닫을 창이 보이지
+않으므로 멈출 때는 PowerShell 에서 다음을 실행한다.
+`Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object CommandLine -match 'mini-worker' | ForEach-Object { taskkill /T /F /PID $_.ProcessId }`
