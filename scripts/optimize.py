@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import gc
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -72,6 +73,9 @@ MINI_JOURNAL_PATH = Path("optuna/mini.journal")
 MINI_STUDY_NAME = "mini-optuna"
 # 미니의 자가 대국 탐색 방식. 4단계가 고르고 티켓 01 의 짧은 학습이 미니에서 확인했다 (ADR-0010).
 MINI_METHOD = "gumbel"
+# 미니 시도의 자가 대국 작업자 프로세스 수. 티켓 01 의 측정에서 2·4·8 의 속도가 같았고, 프로세스
+# 하나가 메모리를 2~3GB 약속해 터미널마다 4개면 터미널 넷이 32GB 컴퓨터의 한도를 채웠다.
+MINI_SELF_PLAY_WORKERS = 2
 # 미니 시도마다의 자가 대국 탐색 횟수의 합. **잠정**: 티켓 01 짧은 학습(ADR-0011 배치)의 Gumbel
 # 마지막 10세대 평균 45초(탐색 100)로 학습 약 75분 + 채점 = 시도 하나 약 1.5시간인
 # 100세대 x 100판 x 100회다. 터미널 4개가 함께 돌면 세대가 느려지므로, 시작한 뒤 첫 시도의 시간을
@@ -371,6 +375,8 @@ def _mini_objective(
         )
         every, reports, final = report_schedule(generations)
         setup = apply_overrides(SETUPS[MINI], {**overrides, "checkpoint_every": every})
+        training = replace(setup.training, self_play_workers=args.self_play_workers)
+        setup = replace(setup, training=training)
         started = datetime.now()
         # 재확인 study 의 번호는 따로 매겨져, 폴더와 run 이름에 원래 번호와 시드를 쓴다.
         source = trial.user_attrs.get("source")
@@ -517,6 +523,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="미니 상대 패널의 다섯 번째 상대. 기본은 ADR-0010 의 것",
     )
     parser.add_argument("--seed", type=int, default=0, help="학습의 시드")
+    parser.add_argument(
+        "--self-play-workers",
+        type=int,
+        default=MINI_SELF_PLAY_WORKERS,
+        help="미니: 시도마다의 자가 대국 작업자 프로세스 수 (두는 수는 같다)",
+    )
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--solution", type=Path, default=SOLUTION_PATH)
     parser.add_argument("--checkpoint-root", type=Path, default=CHECKPOINT_ROOT / "optuna")
@@ -534,8 +546,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.study = args.study or (MINI_STUDY_NAME if mini else STUDY_NAME)
     args.journal = args.journal or (MINI_JOURNAL_PATH if mini else JOURNAL_PATH)
     args.budget = args.budget or (MINI_BUDGET if mini else BUDGET)
-    if min(args.trials, args.budget) < 1:
-        parser.error("--trials 와 --budget 은 1 이상이다")
+    if min(args.trials, args.budget, args.self_play_workers) < 1:
+        parser.error("--trials, --budget, --self-play-workers 는 1 이상이다")
     if args.confirm and not mini:
         parser.error("--confirm 은 미니에만 있다")
 

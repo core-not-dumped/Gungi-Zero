@@ -699,3 +699,16 @@ def test_a_mini_trial_that_cannot_start_fails_and_the_worker_goes_on(
 
     states = [t.state.name for t in load(tmp_path, "mini-optuna").trials]
     assert states == ["FAIL", "COMPLETE"]
+
+
+@pytest.mark.parametrize(("more", "workers"), [((), 2), (("--self-play-workers", "4"), 4)])
+def test_a_mini_trial_uses_few_self_play_workers_to_spare_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, more: tuple[str, ...], workers: int
+) -> None:
+    world = fake_world(monkeypatch, lambda number, generation: 0)
+    fake_panel(monkeypatch, lambda directory: 1.0)
+
+    optimize.main(mini_arguments(tmp_path, "--trials", "1", *more))
+
+    [(setup, _)] = world["setups"]
+    assert setup.training.self_play_workers == workers
