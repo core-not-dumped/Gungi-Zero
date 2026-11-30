@@ -5,7 +5,7 @@ from scripts.shared.material import PIECE_VALUES, captures_first, material
 
 MINI = Gungi(MINI_GUNGI)
 
-# ▲: 帥, 大(5), 槍(3, 탑 아래), 兵(1) = 9. ▽: 帥, 兵(1, 탑 위), 大(5), 兵(1) = 7.
+# ▲: 帥, 大(6), 槍(3, 탑 아래), 兵(1) = 10. ▽: 帥, 兵(1, 탑 위), 大(6), 兵(1) = 8.
 BOARD = """\
      a       b       c       d       e
  5   .       .      ▽帥      .       .
@@ -17,18 +17,18 @@ BOARD = """\
 """
 
 
-def test_the_draft_piece_values() -> None:
+def test_the_piece_values_the_league_chose() -> None:
     assert {kind.name: value for kind, value in PIECE_VALUES.items()} == {
         "MARSHAL": 0.0,
         "PAWN": 1.0,
         "LANCE": 3.0,
-        "GENERAL": 5.0,
+        "GENERAL": 6.0,
     }
 
 
 def test_material_counts_frozen_pieces_from_the_side_to_move() -> None:
-    assert material(MINI.parse(BOARD.format(player="▲"))) == 9 - 7
-    assert material(MINI.parse(BOARD.format(player="▽"))) == 7 - 9
+    assert material(MINI.parse(BOARD.format(player="▲"))) == 10 - 8
+    assert material(MINI.parse(BOARD.format(player="▽"))) == 8 - 10
 
 
 def test_the_initial_position_is_even() -> None:

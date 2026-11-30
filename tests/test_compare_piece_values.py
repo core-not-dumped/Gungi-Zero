@@ -19,9 +19,9 @@ def few_openings(setup: Any, count: int, solution: Path | None = None, **options
     return Openings([game.apply_move(start, move) for move in moves], "practice_openings", "abc")
 
 
-def test_the_draft_is_the_first_candidate_and_the_values_in_use() -> None:
+def test_the_draft_is_the_first_candidate_and_the_league_choice_is_in_use() -> None:
     assert next(iter(PIECE_VALUE_CANDIDATES)) == "1-3-5"
-    assert PIECE_VALUE_CANDIDATES["1-3-5"] == PIECE_VALUES
+    assert PIECE_VALUE_CANDIDATES["1-3-6"] == PIECE_VALUES
 
 
 def test_the_most_points_win_and_ties_keep_the_draft_then_the_earlier() -> None:
