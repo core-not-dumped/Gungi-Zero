@@ -72,4 +72,4 @@ def test_an_unmeasured_candidate_is_reported_as_such_without_counting(
     assert main(["--limit", "10"]) == 0
     printed = capsys.readouterr().out
     unmeasured = [line.split("|")[1].strip() for line in printed.splitlines() if "미측정" in line]
-    assert unmeasured == ["3x4 帥大槍", "4x4 帥大兵", "3x4 帥大槍兵", "5x5 帥大槍兵兵"]
+    assert unmeasured == ["3x4 帥大槍", "4x4 帥大兵", "3x4 帥大槍兵", "5x5 帥大槍兵兵兵"]

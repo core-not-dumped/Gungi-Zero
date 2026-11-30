@@ -15,10 +15,16 @@ from games.base import Game, MoveT, PositionT
 _TRIES_PER_OPENING = 200
 
 
-def forced_result(game: Game[PositionT, MoveT], position: PositionT, depth: int) -> int:
+def forced_result(
+    game: Game[PositionT, MoveT],
+    position: PositionT,
+    depth: int,
+    alpha: int = -1,
+    beta: int = 1,
+) -> int:
     """`depth` 수 안에 강제되는 승패. 둘 차례인 쪽이 이기면 1, 지면 -1, 정해지지 않거나 비기면 0.
 
-    가지를 모두 보는 얕은 탐색이라 `depth` 는 작게 쓴다.
+    값이 셋뿐인 알파베타다. 창 `(alpha, beta)` 를 열어 두고 부르면(기본) 가지를 모두 본 값과 같다.
     """
     outcome = game.outcome(position)
     if outcome is not None:
@@ -29,8 +35,10 @@ def forced_result(game: Game[PositionT, MoveT], position: PositionT, depth: int)
         return 0
     best = -1
     for move in game.legal_moves(position):
-        best = max(best, -forced_result(game, game.apply_move(position, move), depth - 1))
-        if best == 1:
+        child = game.apply_move(position, move)
+        best = max(best, -forced_result(game, child, depth - 1, -beta, -alpha))
+        alpha = max(alpha, best)
+        if alpha >= beta:
             break
     return best
 

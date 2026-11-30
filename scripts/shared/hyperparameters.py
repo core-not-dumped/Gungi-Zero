@@ -45,6 +45,10 @@ alpha 를 1.08 에서 1.09 로 고쳤다. 위의 기록과 그때까지의 성�
 모두 PUCT 이고 값은 그대로다. Gumbel 로 고르면(`scripts.shared.setups.with_method`) 탐색 횟수만
 남기고 루트 노이즈와 temperature 수를 뺀다.
 
+2026-11-30, 미니 군의의 배치에 兵 하나를 더했다 (ADR-0011). 새 배치의 측정으로 Dirichlet alpha 를
+0.69 → 0.68(10 / 14.73), temperature 수를 10 → 11(랜덤 대국 길이 중앙값 34 의 3분의 1)로
+고쳤다. 같은 규칙으로 다시 계산했을 뿐이고 학습으로 고른 값이 아니다.
+
 2026-11-29, 틱택토 Gumbel 검증 (`TICTACTOE_GUMBEL_INITIAL_START_FRACTION`). PUCT 와 같이 초기
 국면에서만 시작하면 학습 시드 0·1·2 의 후수 패배가 4·27·0판, 가치 일치율이 0.28·0.28·0.31 이었다.
 마지막 세대 자가 대국은 96~100판이 무승부였다. temperature 가 없어 드문 국면을 겪지 못한 것으로
@@ -184,10 +188,10 @@ NANO_GUNGI_TRAINING = TrainingConfig(
 # 것을 그대로 두었다. 초기 국면에서만 시작한다 — 상태를 모두 돌 수 없다.
 MINI_GUNGI_SELF_PLAY = SelfPlayConfig(
     simulations=100,
-    # 평균 합법수 14.47. 측정 보고(`docs/measurement-report.md`)의 평균 분기 계수.
-    root_noise=RootNoise(alpha=0.69, epsilon=0.25),
-    # 랜덤 대국 길이의 중앙값 30수의 3분의 1.
-    exploration_moves=10,
+    # 평균 합법수 14.73. 측정 보고(`docs/measurement-report.md`)의 평균 분기 계수 (ADR-0011 배치).
+    root_noise=RootNoise(alpha=0.68, epsilon=0.25),
+    # 랜덤 대국 길이의 중앙값 34수의 3분의 1.
+    exploration_moves=11,
 )
 MINI_GUNGI_NETWORK = ResNetConfig(blocks=4, channels=64)
 MINI_GUNGI_TRAINING = TrainingConfig(

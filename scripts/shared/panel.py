@@ -54,11 +54,12 @@ class Panel:
 
 
 # 티켓 02 의 짧은 학습에서 고른 방식의 마지막 세대 (ADR-0010). 경로는 저장소 기준이다(git 제외).
-# **잠정**: 초기 배치의 강제승 때문에 소유자의 결정을 기다린다 (`docs/mini-training-report.md`).
+# **비어 있다**: 배치가 바뀌어(ADR-0011) 이전 배치로 학습한 세대는 쓰지 않는다. 티켓 02 를 다시 돌린 뒤
+# 경로와 sha256 을 넣는다. 그 전에는 파일과 맞지 않아 `panel_scorer` 가 멈춘다.
 MINI_PANEL = Panel(
     Path("checkpoints/mini-short-gumbel/generation-0050.pt"),
     "gumbel",
-    "92cef1fb040785704a555590fc7e2f40dc50e0ec157c1671cd1919515dc75b93",
+    "unset",
 )
 
 

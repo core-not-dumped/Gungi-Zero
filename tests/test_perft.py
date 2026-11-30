@@ -19,7 +19,8 @@ def test_perft_matches_the_known_tictactoe_counts(depth: int, nodes: int) -> Non
     assert perft(game, game.initial_position(), depth) == nodes
 
 
-@pytest.mark.parametrize(("depth", "nodes"), [(0, 1), (1, 12), (2, 146), (3, 2118), (4, 30478)])
+# ADR-0011 의 배치(兵 3개). 이전 배치는 1·12·146·2118·30478 이었다.
+@pytest.mark.parametrize(("depth", "nodes"), [(0, 1), (1, 12), (2, 147), (3, 2147), (4, 31319)])
 def test_perft_of_the_initial_mini_gungi_position(depth: int, nodes: int) -> None:
     game = Gungi(MINI_GUNGI)
     assert perft(game, game.initial_position(), depth) == nodes

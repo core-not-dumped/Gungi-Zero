@@ -29,13 +29,13 @@ from games.mini_gungi import (
 )
 from games.nano_gungi import NANO_GUNGI
 
-# 스펙 "텍스트 판 표기" 절의 그림 그대로다.
+# 스펙 "텍스트 판 표기" 절의 그림에 ADR-0011 의 兵(c2·c4)을 더한 것이다.
 SPEC_BOARD = """\
      a       b       c       d       e
  5   .      ▽槍     ▽帥     ▽大      .
- 4   .      ▽兵      .      ▽兵      .
+ 4   .      ▽兵     ▽兵     ▽兵      .
  3   .       .       .       .       .
- 2   .      ▲兵      .      ▲兵      .
+ 2   .      ▲兵     ▲兵     ▲兵      .
  1   .      ▲大     ▲帥     ▲槍      .
 차례: ▲   ply: 1
 """

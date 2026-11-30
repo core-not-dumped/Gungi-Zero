@@ -45,6 +45,7 @@ MARSHAL_ONLY = VariantConfig(
 )
 
 # 미니 군의의 기본 설정. 배치·말 개수·종료 규칙은 측정으로 확정했다 (docs/measurement-report.md).
+# 2026-11-30 에 帥 앞(c2)에 兵 을 더했다 — 이전 배치는 둘 차례인 쪽의 5수 강제승이었다 (ADR-0011).
 MINI_GUNGI = VariantConfig(
     width=5,
     height=5,
@@ -54,6 +55,7 @@ MINI_GUNGI = VariantConfig(
         Placement(PieceType.MARSHAL, column=2, row=0),
         Placement(PieceType.LANCE, column=3, row=0),
         Placement(PieceType.PAWN, column=1, row=1),
+        Placement(PieceType.PAWN, column=2, row=1),
         Placement(PieceType.PAWN, column=3, row=1),
     ),
     move_limit=200,

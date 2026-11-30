@@ -67,3 +67,34 @@ def test_excluded_board_keys_are_drawn_again() -> None:
     again = balanced_openings(GAME, 5, plies=(2, 4), depth=2, seed=3, exclude=exclude)
 
     assert not {GAME.board_key(position) for position in again} & set(exclude)
+
+
+def full_result(game, position, depth: int) -> int:
+    """가지치기 없는 기준."""
+    outcome = game.outcome(position)
+    if outcome is not None:
+        if outcome.winner is None:
+            return 0
+        return 1 if outcome.winner is position.player else -1
+    if depth == 0:
+        return 0
+    return max(
+        -full_result(game, game.apply_move(position, m), depth - 1)
+        for m in game.legal_moves(position)
+    )
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_pruning_gives_the_full_result(seed: int) -> None:
+    import random
+
+    from games.mini_gungi import MINI_GUNGI, Gungi
+
+    for game, depth in ((GAME, 4), (Gungi(MINI_GUNGI), 2)):
+        rng = random.Random(seed)
+        position = game.initial_position()
+        for _ in range(rng.randint(1, 6)):
+            if game.outcome(position) is not None:
+                break
+            position = game.apply_move(position, rng.choice(game.legal_moves(position)))
+            assert forced_result(game, position, depth) == full_result(game, position, depth)

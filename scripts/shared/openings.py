@@ -29,7 +29,10 @@ ItemT = TypeVar("ItemT")
 # 풀이에서 시험 판을 뽑는 게임.
 SOLVED_GAMES = ("nano-gungi",)
 
-# 시작 판 묶음의 이름. 첫 번째가 기본이다 — 그 전의 기록과 같은 판이다.
+# 미니 군의의 시작 판에서 버리는 강제 승패의 깊이 (ADR-0010, ADR-0011).
+MINI_OPENING_DEPTH = 5
+
+# 시작 판 묶음의 이름. 첫 번째(시험 시작 판)가 기본이다.
 TEST_OPENINGS = "test"
 PRACTICE_OPENINGS = "practice"
 OPENING_SETS = (TEST_OPENINGS, PRACTICE_OPENINGS)
@@ -41,20 +44,26 @@ class OpeningSet:
     count: int
     # 묶음 전체의 sha256 (`_fingerprint`). ADR-0010 에 적혀 있다.
     fingerprint: str
+    # 이 깊이 안에 승패가 강제되는 판은 버린다.
+    depth: int = OPENING_DEPTH
 
 
 # 두 묶음으로 나누는 게임과 그 묶음 (ADR-0010). 시험 시작 판의 시드는 그 전의 `OPENING_SEED` 다.
 OPENING_SET_GAMES: dict[str, dict[str, OpeningSet]] = {
+    # ADR-0011 의 배치(兵 3개). 이전 배치에서 5수 강제승이 시험 시작 판의 17% 라 깊이를 3 에서 5 로
+    # 올렸다.
     "mini-gungi": {
         TEST_OPENINGS: OpeningSet(
             OPENING_SEED,
             100,
-            "3542647cfd1c4a18c1e548e0f7d108318fef8ba5bf52361bcad50bcbe4c59838",
+            "a6525e7a173b2ba6e91bcaa5078a687611714094fb79135defdfd0aafdd8f717",
+            depth=MINI_OPENING_DEPTH,
         ),
         PRACTICE_OPENINGS: OpeningSet(
             1,
             50,
-            "93d2d7e095dc638365d603def88d687c8539b9207db4029bdf6c1746785bd371",
+            "4986c9ff937bb7651a26ad92dbcbdf4020938c5c388da921b58b0267669d9d72",
+            depth=MINI_OPENING_DEPTH,
         ),
     }
 }
@@ -83,11 +92,11 @@ def _fingerprint(game: Any, positions: Sequence[Any]) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _balanced(game: Any, count: int, seed: int, exclude: Sequence[Any] = ()) -> tuple[Any, ...]:
+def _balanced(
+    game: Any, count: int, seed: int, exclude: Sequence[Any] = (), depth: int = OPENING_DEPTH
+) -> tuple[Any, ...]:
     keys = [game.board_key(position) for position in exclude]
-    return balanced_openings(
-        game, count, plies=OPENING_PLIES, depth=OPENING_DEPTH, seed=seed, exclude=keys
-    )
+    return balanced_openings(game, count, plies=OPENING_PLIES, depth=depth, seed=seed, exclude=keys)
 
 
 def opening_set(setup: GameSetup, name: str) -> tuple[Any, ...]:
@@ -102,7 +111,7 @@ def opening_set(setup: GameSetup, name: str) -> tuple[Any, ...]:
         wanted = sets[name]
         # 연습 시작 판은 시험 시작 판과 겹치지 않게 뽑는다.
         exclude = () if name == TEST_OPENINGS else opening_set(setup, TEST_OPENINGS)
-        positions = _balanced(game, wanted.count, wanted.seed, exclude)
+        positions = _balanced(game, wanted.count, wanted.seed, exclude, wanted.depth)
         found = _fingerprint(game, positions)
         if found != wanted.fingerprint:
             raise ValueError(
