@@ -36,6 +36,8 @@
 
 **상대 패널.** 랜덤 AI, 탐색 AI 깊이 1·2·3, 그리고 3번 50세대 실행의 마지막 세대(4단계에서 고른 방식, 평가 탐색 100)다. 패널은 Optuna 를 시작한 뒤에는 바꾸지 않는다.
 
+- 다섯 번째 상대 (2026-11-30, ADR-0011 의 배치): `checkpoints/mini-short-adr11-gumbel/generation-0050.pt`, sha256 `430007595465701b343aa50bd136c0b8f85e404800f01dd37dee44d0805aa51b`. Gumbel 학습 탐색 100, 시드 0, 50세대다. 미니에서의 방식 확인은 Gumbel 이 PUCT 에게 47승 12무 41패(53%)였다 (`docs/mini-training-report.md` 2절). 코드의 값은 `scripts.shared.panel.MINI_PANEL` 이다.
+
 **Optuna.** 지금의 `scripts.optimize` 를 게임을 고르도록 넓힌다. 미니의 study 는 나노와 다른 journal 파일에 둔다.
 
 - 고를 값: lr, 세대당 학습 스텝, 학습 탐색 횟수, 신경망 크기(4×64, 6×64, 6×96). PUCT 면 c_puct 와 루트 노이즈 ε 를 더한다. Gumbel 고유 값은 ADR-0009 대로 튜닝하지 않는다.
