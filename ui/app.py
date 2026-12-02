@@ -36,9 +36,10 @@ BOARD_LEFT, BOARD_TOP = 50, 60
 BOARD_SPAN = 500
 MAX_CELL = 110
 PANEL_LEFT = 590
-LOG_TOP = 270
-LOG_LINE = 24
-LOG_LINES = (WINDOW_SIZE[1] - LOG_TOP - 10) // LOG_LINE
+# 패널의 AI 추천수 목록. 지금까지 둔 수(기보)는 번잡해 화면에 적지 않는다(소유자 결정,
+# 2026-12-02). 기보는 `PlaySession.log` 에 남는다.
+ADVICE_TOP = 270
+ADVICE_LINE = 24
 # 판 아래의 형세 막대.
 STANDING_TOP = 590
 STANDING_WIDTH = 420
@@ -195,8 +196,6 @@ class App:
         self._opponent_due: int | None = None
         self._hovered: int | None = None
         """마우스가 올라간 칸. 판 밖이면 `None` 이다."""
-        self.log_scroll = 0
-        """기보에서 마지막 수부터 위로 올려 본 줄 수."""
         self._fonts: dict[int, pygame.font.Font] = {}
 
     # 상대
@@ -308,20 +307,6 @@ class App:
             return None
         return self.session.game.apply_move(self.session.position, move)
 
-    def scroll(self, lines: int) -> None:
-        """기보를 `lines` 줄 위(지난 수)로 넘긴다. 음수면 아래로 간다."""
-        if self.session is None:
-            return
-        hidden = max(len(self.session.log) - LOG_LINES, 0)
-        self.log_scroll = min(max(self.log_scroll + lines, 0), hidden)
-
-    def visible_log(self) -> list[str]:
-        """화면에 보이는 기보."""
-        if self.session is None:
-            return []
-        end = len(self.session.log) - self.log_scroll
-        return self.session.log[max(end - LOG_LINES, 0) : end]
-
     def tick(self, now_ms: int) -> None:
         """상대의 차례가 되고 `OPPONENT_DELAY_MS` 가 지나면 상대가 두고, 형세를 갱신한다.
         상대가 둔 국면도 같은 틱에 묻는다."""
@@ -347,7 +332,6 @@ class App:
         else:
             self.session = PlaySession(game)
         self._opponent_due = None
-        self.log_scroll = 0
 
     def _start_puzzle(self, book: PuzzleBook, tier: int, number: int) -> None:
         game = self._variants[self._variant][1]
@@ -358,7 +342,6 @@ class App:
         self._session_puzzle = (tier, number)
         self._tier, self._puzzle = tier, number
         self._opponent_due = None
-        self.log_scroll = 0
 
     def _retry(self) -> None:
         book = self._book()
@@ -868,16 +851,12 @@ class App:
         if session.choosing is not None:
             line("잡을까, 쌓을까?", 172, 18)
         if self.advice:
-            # 추천수를 보는 동안은 기보 자리에 적는다.
-            line("AI 추천수", LOG_TOP, 18)
+            line("AI 추천수", ADVICE_TOP, 18)
             for rank, (move, share) in enumerate(self.advice):
                 text = session.game.render_log_move(session.position, move)
-                top = LOG_TOP + (rank + 1) * LOG_LINE
+                top = ADVICE_TOP + (rank + 1) * ADVICE_LINE
                 label = f"{RANK_MARKS[rank]} {text}  {share:.0%}"
                 self._write(surface, label, 18, ADVICE_COLORS[rank], topleft=(PANEL_LEFT, top))
-            return
-        for index, entry in enumerate(self.visible_log()):
-            line(entry, LOG_TOP + index * LOG_LINE, 18)
 
     def _font(self, size: int) -> pygame.font.Font:
         if size not in self._fonts:
@@ -933,8 +912,6 @@ def run(app: App) -> None:
                     app.mouse_up(event.pos)
                 elif event.type == pygame.MOUSEMOTION:
                     app.hover(event.pos)
-                elif event.type == pygame.MOUSEWHEEL:
-                    app.scroll(event.y)
                 elif event.type == pygame.KEYDOWN:
                     app.key(event.key, event.unicode)
             app.tick(pygame.time.get_ticks())

@@ -18,7 +18,6 @@ from games.mini_gungi import Gungi
 from scripts.play import OPPONENT_NAME, VARIANTS, random_opponent
 from ui.app import (
     FONT_NAMES,
-    LOG_LINES,
     OPPONENT_DELAY_MS,
     PANEL_LEFT,
     WINDOW_SIZE,
@@ -208,26 +207,6 @@ def test_a_new_game_can_be_started_from_the_result() -> None:
     press(app, "새 대국")
     assert app.session is None
     assert "대국 시작" in labels(app)
-
-
-def test_earlier_moves_can_be_scrolled_back_into_view() -> None:
-    app = new_app()
-    press(app, "사람")
-    press(app, "대국 시작")
-    assert app.session is not None
-    app.session.log = [str(number) for number in range(1, LOG_LINES + 6)]
-    assert app.visible_log() == app.session.log[5:]
-    app.scroll(2)
-    assert app.visible_log() == app.session.log[3:-2]
-    app.scroll(100)
-    assert app.visible_log() == app.session.log[:LOG_LINES]
-    app.scroll(-100)
-    assert app.visible_log() == app.session.log[5:]
-
-    app.scroll(2)
-    press(app, "새 대국")
-    press(app, "대국 시작")
-    assert app.log_scroll == 0
 
 
 @pytest.mark.parametrize("variant", [name for name, _ in VARIANTS])
