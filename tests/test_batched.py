@@ -104,6 +104,14 @@ def assert_same(one, other) -> None:
         np.testing.assert_array_equal(a.legal_mask, b.legal_mask)
         np.testing.assert_array_equal(a.policy, b.policy)
         assert a.value == b.value
+        assert a.short_values == b.short_values
+        assert (a.root_value, a.surprise) == (b.root_value, b.surprise)
+        assert (a.opponent_policy is None) == (b.opponent_policy is None)
+        if a.opponent_policy is not None and b.opponent_policy is not None:
+            np.testing.assert_array_equal(a.opponent_policy.indices, b.opponent_policy.indices)
+            np.testing.assert_array_equal(
+                a.opponent_policy.probabilities, b.opponent_policy.probabilities
+            )
 
 
 @pytest.mark.parametrize(

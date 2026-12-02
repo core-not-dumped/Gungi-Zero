@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from ai.network import Network
+from ai.network import AuxiliaryHeads, Network
 from ai.resnet import ResNet, ResNetConfig
 from games.base import Game
 from games.mini_gungi import Gungi
@@ -49,3 +49,33 @@ def test_the_same_seed_builds_the_same_weights() -> None:
 def test_an_empty_structure_is_rejected(config: tuple[int, int]) -> None:
     with pytest.raises(ValueError):
         ResNetConfig(*config)
+
+
+ALL_HEADS = AuxiliaryHeads(soft_policy=True, opponent_policy=True, short_values=2)
+
+
+def test_the_auxiliary_heads_leave_the_play_outputs_and_the_first_weights_alone() -> None:
+    torch.manual_seed(0)
+    network = ResNet((2, 3, 3), 9, SMALL, ALL_HEADS).eval()
+    boards = torch.randn(5, 2, 3, 3)
+
+    played = network(boards)
+    learned = network.training_outputs(boards)
+
+    assert len(played) == 2
+    assert torch.equal(played[0], learned.policy)
+    assert torch.equal(played[1], learned.value)
+    assert learned.soft_policy is not None and learned.soft_policy.shape == (5, 9)
+    assert learned.opponent_policy is not None and learned.opponent_policy.shape == (5, 9)
+    assert learned.short_values is not None and learned.short_values.shape == (5, 2)
+    assert learned.short_values.abs().max() <= 1
+    # 보조 머리는 원래 머리 뒤에 만들어 원래 부분의 처음 가중치가 같다.
+    plain, with_heads = build(0), network.state_dict()
+    assert all(torch.equal(plain[name], with_heads[name]) for name in plain)
+    assert len(with_heads) > len(plain)
+
+
+def test_a_network_without_the_heads_computes_only_the_policy_and_the_value() -> None:
+    learned = ResNet((2, 3, 3), 9, SMALL).training_outputs(torch.randn(2, 2, 3, 3))
+
+    assert learned[2:] == (None, None, None)

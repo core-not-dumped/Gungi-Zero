@@ -292,11 +292,17 @@ class GumbelSearch(Generic[PositionT, MoveT]):
         chosen = _best_considered(root, noisy_logits, sigma, max(root.child_visits))
         policy = np.zeros(self._game.action_space_size, dtype=np.float32)
         indices = canonical_action_indices(self._game, root.position, root.moves)
-        policy[indices] = _softmax(root.logits, sigma)
+        improved = _softmax(root.logits, sigma)
+        policy[indices] = improved
         # 루트 Q: PUCT(`ai.mcts`)와 같은 정의다. 자식의 가치 합은 루트에서 둘 차례인 쪽 시점이다.
         value = (root.raw_value + sum(root.child_value_sums)) / (1 + sum(root.child_visits))
         return SearchResult(
-            root.moves, tuple(root.child_visits), policy, chosen=root.moves[chosen], value=value
+            root.moves,
+            tuple(root.child_visits),
+            policy,
+            chosen=root.moves[chosen],
+            value=value,
+            surprise=_divergence(improved, root.logits),
         )
 
 
@@ -326,6 +332,22 @@ def _softmax(logits: Sequence[float], sigma: Sequence[float]) -> list[float]:
     weights: list[float] = np.exp([value - top for value in values]).tolist()
     total = numpy_sum(weights)
     return [weight / total for weight in weights]
+
+
+def _divergence(policy: Sequence[float], logits: Sequence[float]) -> float:
+    """`policy` 가 `softmax(logits)` 와 다른 정도, KL(policy || softmax(logits)).
+
+    사전 확률이 0 으로 반올림되어도 유한하도록 로짓에서 바로 로그를 구한다. 반올림 오차로 음수가
+    되지 않게 0 에서 자른다.
+    """
+    top = max(logits)
+    log_total = top + math.log(sum(math.exp(logit - top) for logit in logits))
+    divergence = sum(
+        share * (math.log(share) - (logit - log_total))
+        for share, logit in zip(policy, logits, strict=True)
+        if share > 0
+    )
+    return max(0.0, divergence)
 
 
 def _argmax(values: Sequence[float]) -> int:

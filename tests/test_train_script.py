@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from ai.checkpoint import checkpoint_path, load_network
 from ai.logger import MemoryLogger
+from ai.network import AuxiliaryHeads
 from ai.resnet import ResNetConfig
 from games.mini_gungi import Gungi
 from scripts.shared.setups import SETUPS, GameSetup, gungi_variant
@@ -258,3 +260,80 @@ def test_the_command_resumes_with_the_same_overrides(
     with pytest.raises(SystemExit):
         main([*options[:-1], "0.25", "--generations", "2", "--resume"])
     assert main([*options, "--generations", "2", "--resume"]) == 0
+
+
+# 6단계의 학습 방법 M1~M7 을 모두 켜는 옵션.
+METHODS = [
+    *("--method", "gumbel"),
+    *("--soft-policy-weight", "8"),
+    *("--opponent-policy-weight", "0.15"),
+    *("--short-value-weight", "0.6"),
+    *("--short-value-horizons", "3,10"),
+    *("--value-mix", "0.25"),
+    *("--surprise-fraction", "0.5"),
+    *("--learning-rate-decay-generations", "10"),
+    *("--learning-rate-final-fraction", "0.1"),
+    *("--weight-average-decay", "0.999"),
+]
+
+
+def test_the_command_trains_and_resumes_with_every_method(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(SETUPS, "tictactoe", small("tictactoe"))
+    options = ["--checkpoint-dir", str(tmp_path), *METHODS]
+
+    assert main(options) == 0
+
+    config, generation = (json.loads(line) for line in capsys.readouterr().out.splitlines())
+    training = config["training"]
+    assert training["soft_policy_weight"] == 8
+    assert training["opponent_policy_weight"] == 0.15
+    assert training["short_value_weight"] == 0.6
+    assert training["short_value_horizons"] == [3, 10]
+    assert training["value_mix"] == 0.25
+    assert training["surprise_fraction"] == 0.5
+    assert training["learning_rate_decay_generations"] == 10
+    assert training["learning_rate_final_fraction"] == 0.1
+    assert training["weight_average_decay"] == 0.999
+    assert generation["training/learning_rate"] == training["learning_rate"]
+    assert {"loss/soft_policy", "loss/opponent_policy", "loss/short_value_3"} <= generation.keys()
+
+    assert main([*options, "--generations", "2", "--resume"]) == 0
+
+    loaded = load_network(SETUPS["tictactoe"].game, checkpoint_path(tmp_path, 2))
+    assert loaded.auxiliary == AuxiliaryHeads(
+        soft_policy=True, opponent_policy=True, short_values=2
+    )
+
+
+def test_the_command_refuses_to_resume_another_method_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(SETUPS, "tictactoe", small("tictactoe"))
+    options = ["--checkpoint-dir", str(tmp_path), *METHODS]
+    assert main(options) == 0
+
+    with pytest.raises(SystemExit):
+        main([*options, "--value-mix", "0.5", "--generations", "2", "--resume"])
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        # PUCT 의 사전 확률에는 노이즈가 섞인다.
+        ["--surprise-fraction", "0.5"],
+        ["--value-mix", "2"],
+        ["--short-value-horizons", "3,"],
+        ["--short-value-horizons", "0.5"],
+    ],
+    ids=" ".join,
+)
+def test_the_command_refuses_a_wrong_method_value(
+    options: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(SETUPS, "tictactoe", small("tictactoe"))
+
+    with pytest.raises(SystemExit):
+        main(["--checkpoint-dir", str(tmp_path), *options])
+    assert not list(tmp_path.iterdir())

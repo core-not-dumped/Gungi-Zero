@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Generic
 
@@ -20,7 +20,7 @@ from ai.episode import Episode, value_for
 from ai.gumbel import GumbelConfig, GumbelSearch
 from ai.mcts import DEFAULT_C_PUCT, MCTS, RootNoise, Search, canonical_action_indices
 from ai.network import Network
-from games.base import Game, MoveT, Player, PositionT
+from games.base import Game, MoveT, Outcome, Player, PositionT
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +85,30 @@ class SelfPlayConfig:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class SampleExtras:
+    """학습 샘플에 더 남길 정보. 쓰는 학습 방법이 켜졌을 때만 남긴다(`TrainingConfig`)."""
+
+    opponent_policy: bool = False
+    # 짧은 시야의 가치마다 평균 몇 수 앞을 보는지. 비면 남기지 않는다.
+    short_value_horizons: tuple[float, ...] = ()
+    root_value: bool = False
+    # Gumbel 에서만 남는다 (`SearchResult.surprise`).
+    surprise: bool = False
+
+
+NO_EXTRAS = SampleExtras()
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class SparsePolicy:
+    """확률이 0 이 아닌 행동만 담은 행동 분포. 행동 공간 전체를 담으면 버퍼가 1GB 넘게 커진다."""
+
+    indices: npt.NDArray[np.int32]
+    # `indices` 와 같은 순서다.
+    probabilities: npt.NDArray[np.float32]
+
+
 @dataclass(frozen=True, eq=False)
 class TrainingSample:
     """한 수에서 남기는 학습 데이터. 모두 그 국면의 **정규형** 프레임이다."""
@@ -97,6 +121,15 @@ class TrainingSample:
     policy: npt.NDArray[np.float32]
     # 그 국면에서 둘 차례인 쪽 시점의 최종 결과. 승 +1, 무 0, 패 -1.
     value: float
+    # 아래는 `SampleExtras` 가 고른 것만 채운다.
+    # 다음 수의 정책 타깃을 **이** 국면의 정규형 프레임으로 옮긴 것. 마지막 수에는 없다.
+    opponent_policy: SparsePolicy | None = None
+    # 시야마다 짧은 시야의 가치. 둘 차례인 쪽 시점이다.
+    short_values: tuple[float, ...] = ()
+    # 루트 Q (`SearchResult.value`). 둘 차례인 쪽 시점이다.
+    root_value: float | None = None
+    # 놀란 정도 (`SearchResult.surprise`).
+    surprise: float | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -109,12 +142,14 @@ class SelfPlayResult(Generic[PositionT, MoveT]):
 
 @dataclass(frozen=True, eq=False)
 class _Turn:
-    """가치 타깃만 빠진 학습 샘플. 타깃은 대국이 끝나야 안다."""
+    """나중에야 아는 것(가치 타깃, 다음 수의 정책 타깃)이 빠진 학습 샘플."""
 
     player: Player
     board: npt.NDArray[np.float32]
     legal_mask: npt.NDArray[np.bool_]
     policy: npt.NDArray[np.float32]
+    root_value: float
+    surprise: float | None
 
 
 def play_self_play_episode(
@@ -125,13 +160,17 @@ def play_self_play_episode(
     seed: int | None = None,
     device: torch.device | str = "cpu",
     start: PositionT | None = None,
+    extras: SampleExtras = NO_EXTRAS,
 ) -> SelfPlayResult[PositionT, MoveT]:
     """`start`(없으면 초기 국면)부터 종료까지 둔다.
 
     같은 시드, 같은 시작 국면, 같은 신경망은 같은 결과를 낸다. `exploration_moves` 는 `ply` 가
-    아니라 이 대국에서 둔 수를 센다.
+    아니라 이 대국에서 둔 수를 센다. `extras` 는 학습 샘플에 남길 것만 고르고 두는 수를 바꾸지
+    않는다.
     """
-    steps = _episode_steps(game, network, config, seed=seed, device=device, start=start)
+    steps = _episode_steps(
+        game, network, config, seed=seed, device=device, start=start, extras=extras
+    )
     return run_alone(steps, network, device)
 
 
@@ -144,6 +183,7 @@ def play_self_play_episodes(
     parallel: int,
     device: torch.device | str = "cpu",
     cache: EvaluationCache | None = None,
+    extras: SampleExtras = NO_EXTRAS,
 ) -> list[SelfPlayResult[PositionT, MoveT]]:
     """`games` 의 `(시드, 시작 국면)` 마다 한 판씩, `parallel` 판까지 함께 두며 신경망 평가를
     묶는다. 결과는 `games` 의 순서다.
@@ -154,7 +194,9 @@ def play_self_play_episodes(
     """
     return run_batched(
         (
-            _episode_steps(game, network, config, seed=seed, device=device, start=start)
+            _episode_steps(
+                game, network, config, seed=seed, device=device, start=start, extras=extras
+            )
             for seed, start in games
         ),
         network,
@@ -172,6 +214,7 @@ def _episode_steps(
     seed: int | None,
     device: torch.device | str,
     start: PositionT | None,
+    extras: SampleExtras,
 ) -> Steps[SelfPlayResult[PositionT, MoveT]]:
     """자가 대국 한 판을 평가마다 멈추는 작업으로 (`ai.batched`)."""
     search = config.search(game, network, seed=seed, device=device)
@@ -179,21 +222,79 @@ def _episode_steps(
     position = game.initial_position() if start is None else start
     moves: list[MoveT] = []
     turns: list[_Turn] = []
+    # `replies[i]` 는 `turns[i + 1]` 의 정책 타깃을 `turns[i]` 의 프레임으로 옮긴 것이다.
+    replies: list[SparsePolicy] = []
+    previous: PositionT | None = None
     while (outcome := game.outcome(position)) is None:
         result = yield from search.search_steps(position)
         # `canonical` 은 후수 차례에서 비싸서 부르지 않는다. `encode` 는 원래 국면에 바로 부르고
         # 마스크는 합법수의 인덱스를 옮겨 만든다.
         legal_mask = np.zeros(game.action_space_size, dtype=bool)
         legal_mask[canonical_action_indices(game, position, result.moves)] = True
-        turns.append(_Turn(position.player, game.encode(position), legal_mask, result.policy))
+        turns.append(
+            _Turn(
+                position.player,
+                game.encode(position),
+                legal_mask,
+                result.policy,
+                result.value,
+                result.surprise,
+            )
+        )
+        if extras.opponent_policy and previous is not None:
+            replies.append(_seen_from(game, previous, position, result.policy))
         # Gumbel 은 탐색이 정한 수를 두어 temperature 를 보지 않는다.
         temperature = 1.0 if len(moves) < config.exploration_moves else 0.0
         move = result.select_move(temperature, rng)
         moves.append(move)
+        previous = position
         position = game.apply_move(position, move)
 
+    ahead = [_short_values(turns, outcome, horizon) for horizon in extras.short_value_horizons]
     samples = tuple(
-        TrainingSample(turn.board, turn.legal_mask, turn.policy, value_for(outcome, turn.player))
-        for turn in turns
+        TrainingSample(
+            turn.board,
+            turn.legal_mask,
+            turn.policy,
+            value_for(outcome, turn.player),
+            opponent_policy=replies[number] if number < len(replies) else None,
+            short_values=tuple(values[number] for values in ahead),
+            root_value=turn.root_value if extras.root_value else None,
+            surprise=turn.surprise if extras.surprise else None,
+        )
+        for number, turn in enumerate(turns)
     )
     return SelfPlayResult(Episode(tuple(moves), position, outcome), samples)
+
+
+def _seen_from(
+    game: Game[PositionT, MoveT],
+    position: PositionT,
+    following: PositionT,
+    policy: npt.NDArray[np.float32],
+) -> SparsePolicy:
+    """`following` 의 정규형 프레임에 있는 `policy` 를 `position` 의 정규형 프레임으로 옮긴다."""
+    nonzero = np.flatnonzero(policy)
+    moved = [
+        game.to_canonical_action_index(
+            position, game.from_canonical_action_index(following, int(index))
+        )
+        for index in nonzero
+    ]
+    return SparsePolicy(np.array(moved, dtype=np.int32), policy[nonzero])
+
+
+def _short_values(turns: Sequence[_Turn], outcome: Outcome, horizon: float) -> list[float]:
+    """수마다 짧은 시야의 가치: `(1-λ) Σ λ^k Q(k수 뒤)`, 대국이 끝난 뒤의 몫은 최종 결과다.
+
+    λ 는 `1 - 1/horizon` 이고 값은 그 수를 둔 쪽 시점이다. 뒤에서부터 `(1-λ) Q + λ x 다음 값` 으로
+    구하면 같은 합이다.
+    """
+    decay = 1 - 1 / horizon
+    values: list[float] = []
+    value, player = value_for(outcome, Player.FIRST), Player.FIRST
+    for turn in reversed(turns):
+        ahead = value if turn.player is player else -value
+        value, player = (1 - decay) * turn.root_value + decay * ahead, turn.player
+        values.append(value)
+    return values[::-1]

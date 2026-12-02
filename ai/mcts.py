@@ -57,8 +57,11 @@ class SearchResult(Generic[MoveT]):
     # 탐색이 정한 둘 수. Gumbel 이 정하고, PUCT 는 `None` 이라 `select_move` 가 방문 수로 고른다.
     chosen: MoveT | None = None
     # 루트 Q: 루트의 평가와 탐색마다 거슬러 올린 가치의 평균. 둘 차례인 쪽 시점이고 -1 과 1
-    # 사이다. 대국 화면의 형세가 쓴다. 정책 타깃과 두는 수에는 쓰지 않는다.
+    # 사이다. 대국 화면의 형세와 학습 타깃이 쓴다. 정책 타깃과 두는 수에는 쓰지 않는다.
     value: float = field(kw_only=True)
+    # 놀란 정도: 정책 타깃이 루트의 사전 확률과 다른 정도(KL). 0 이상이다. Gumbel 만 계산한다 —
+    # PUCT 의 사전 확률에는 루트 노이즈가 섞일 수 있다.
+    surprise: float | None = field(default=None, kw_only=True)
 
     def select_move(self, temperature: float, rng: random.Random) -> MoveT:
         """탐색이 정한 수가 있으면 그 수다. 없으면 방문 수의 `1 / temperature` 제곱에 비례해 고른다.

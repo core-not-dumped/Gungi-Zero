@@ -17,7 +17,7 @@ from typing import Any
 
 import torch
 
-from ai.resnet import ResNet, ResNetConfig
+from ai.resnet import ResNet, ResNetConfig, auxiliary_of_weights
 from games.base import Game
 
 _NAME = re.compile(r"generation-(\d+)\.pt")
@@ -37,6 +37,8 @@ class ResumeState:
     config_hash: str
     # 기록을 이어 쓸 로거의 run 이름(wandb run id). 없으면 `None`.
     logger_run_id: str | None
+    # 평균 내지 않은 가중치. 체크포인트가 가중치 평균일 때만 있다 (`ai.weight_average`).
+    raw_weights: dict[str, torch.Tensor] | None = None
 
 
 def checkpoint_path(directory: Path, generation: int) -> Path:
@@ -91,9 +93,14 @@ def save_network(network: torch.nn.Module, directory: Path, generation: int) -> 
 
 
 def load_network(game: Game[Any, Any], path: Path) -> ResNet:
-    """`game` 의 신경망으로 읽는다. 블록 수와 채널 수는 가중치에서 읽는다. CPU 에 학습 모드로
-    올라오므로 쓰는 쪽이 장치와 평가 모드를 정한다."""
+    """`game` 의 신경망으로 읽는다. 블록 수와 채널 수, 보조 머리는 가중치에서 읽는다. CPU 에
+    학습 모드로 올라오므로 쓰는 쪽이 장치와 평가 모드를 정한다."""
     state = torch.load(path, map_location="cpu", weights_only=True)
-    network = ResNet(game.tensor_shape, game.action_space_size, ResNetConfig.of_weights(state))
+    network = ResNet(
+        game.tensor_shape,
+        game.action_space_size,
+        ResNetConfig.of_weights(state),
+        auxiliary_of_weights(state),
+    )
     network.load_state_dict(state)
     return network

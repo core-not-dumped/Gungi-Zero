@@ -66,7 +66,12 @@ def run(
     }
     logger.config({**settings, "resumed": True} if resume else settings)
     seed_everything(seed)
-    network = ResNet(setup.game.tensor_shape, setup.game.action_space_size, setup.network)
+    network = ResNet(
+        setup.game.tensor_shape,
+        setup.game.action_space_size,
+        setup.network,
+        setup.training.auxiliary_heads,
+    )
     start_position = self_play_start(setup)
     train(
         setup.game,

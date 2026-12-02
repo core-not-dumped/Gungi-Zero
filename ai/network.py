@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Protocol
+from dataclasses import dataclass
+from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 import numpy.typing as npt
@@ -24,6 +25,39 @@ class Network(Protocol):
         평가가 신경망의 상태를 바꾸면 안 된다 — BatchNorm 같은 층이 있으면 평가 모드로 넘긴다.
         """
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class AuxiliaryHeads:
+    """신경망에 있는 보조 머리 (`CONTEXT.md`). 학습할 때만 쓰고 대국과 채점은 보지 않는다."""
+
+    soft_policy: bool = False
+    opponent_policy: bool = False
+    # 짧은 시야의 가치의 개수. 0 이면 머리가 없다.
+    short_values: int = 0
+
+
+class TrainingOutputs(NamedTuple):
+    """학습할 때의 모든 머리의 출력. 없는 머리는 `None` 이다. 모두 정규형 프레임이다."""
+
+    # 정책 로짓 `(B, A)` 와 가치 `(B,)`.
+    policy: torch.Tensor
+    value: torch.Tensor
+    # 부드러운 정책의 로짓 `(B, A)`.
+    soft_policy: torch.Tensor | None = None
+    # 상대의 다음 수의 로짓 `(B, A)`. 지금 둘 차례인 쪽의 프레임이다.
+    opponent_policy: torch.Tensor | None = None
+    # 짧은 시야의 가치 `(B, 개수)`. 둘 차례인 쪽 시점이다.
+    short_values: torch.Tensor | None = None
+
+
+@runtime_checkable
+class AuxiliaryNetwork(Protocol):
+    """보조 머리가 있는 신경망."""
+
+    auxiliary: AuxiliaryHeads
+
+    def training_outputs(self, boards: torch.Tensor) -> TrainingOutputs: ...
 
 
 def to_tensor(

@@ -18,6 +18,14 @@ uv run python -m scripts.train --game mini-gungi --method gumbel --blocks 4 --ch
     --episodes-per-generation 250 --c-scale 0.25 --initial-start-fraction 0.36 \
     --self-play-workers 2 --generations 100000 --device cuda --wandb online
 
+6단계의 학습 방법도 옵션으로 켠다. 주지 않으면 꺼져 있다 (`.scratch/training-methods`).
+
+uv run python -m scripts.train --game mini-gungi --method gumbel --generations 2 --device cuda \
+    --soft-policy-weight 8 --opponent-policy-weight 0.15 \
+    --short-value-weight 0.6 --short-value-horizons 3,10 --value-mix 0.25 \
+    --surprise-fraction 0.5 --learning-rate-decay-generations 500 \
+    --learning-rate-final-fraction 0.1 --weight-average-decay 0.999 --blocks 6 --channels 96
+
 `--wandb` 가 `disabled`(기본)면 메모리 로거이고, 끝나면 설정 한 줄과 세대마다 한 줄을 JSON 으로
 찍는다. 그 밖에는 세대마다 걸린 초와 함께 바로 찍고 wandb 에도 적는다.
 

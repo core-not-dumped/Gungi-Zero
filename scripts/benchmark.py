@@ -89,7 +89,12 @@ def prepare(
         network: torch.nn.Module = load_network(setup.game, checkpoint)
     else:
         seed_everything(NETWORK_SEED)
-        network = ResNet(setup.game.tensor_shape, setup.game.action_space_size, setup.network)
+        network = ResNet(
+            setup.game.tensor_shape,
+            setup.game.action_space_size,
+            setup.network,
+            config.auxiliary_heads,
+        )
     network.to(device).eval()
     start = self_play_start(setup)
     count = episodes or config.episodes_per_generation

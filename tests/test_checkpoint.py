@@ -13,6 +13,7 @@ from ai.checkpoint import (
     load_network,
     save_network,
 )
+from ai.network import AuxiliaryHeads
 from ai.resnet import ResNet, ResNetConfig
 from scripts.shared.setups import SETUPS
 
@@ -63,3 +64,31 @@ def test_a_checkpoint_of_another_size_is_read_from_its_weights(
     assert loaded.config == ResNetConfig(blocks, channels)
     for name, weights in saved.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[name], weights)
+
+
+@pytest.mark.parametrize(
+    "heads",
+    [
+        AuxiliaryHeads(),
+        AuxiliaryHeads(soft_policy=True),
+        AuxiliaryHeads(opponent_policy=True),
+        AuxiliaryHeads(short_values=1),
+        AuxiliaryHeads(soft_policy=True, opponent_policy=True, short_values=2),
+    ],
+    ids=str,
+)
+def test_the_auxiliary_heads_are_read_from_the_weights(
+    heads: AuxiliaryHeads, tmp_path: Path
+) -> None:
+    saved = ResNet(GAME.tensor_shape, GAME.action_space_size, ResNetConfig(3, 8), heads).eval()
+    path = save_network(saved, tmp_path, 1)
+
+    loaded = load_network(GAME, path).eval()
+
+    assert (loaded.config, loaded.auxiliary) == (ResNetConfig(3, 8), heads)
+    boards = torch.randn(2, *GAME.tensor_shape)
+    outputs = loaded(boards)
+    # 대국과 채점이 받는 것은 (정책, 가치) 둘뿐이다.
+    assert len(outputs) == 2
+    for one, other in zip(outputs, saved(boards), strict=True):
+        assert torch.equal(one, other)

@@ -58,6 +58,32 @@ def test_two_workers_play_the_same_games_as_one(cache: int, self_play: SelfPlayC
         assert two_stats.evaluated == alone_stats.evaluated
 
 
+def test_two_workers_leave_the_same_extras_of_the_training_methods() -> None:
+    network = PerBoardModule(NANO.action_space_size).eval()
+    settings = config(
+        SelfPlayConfig(8, gumbel=GUMBEL),
+        soft_policy_weight=8.0,
+        opponent_policy_weight=0.15,
+        short_value_weight=0.6,
+        value_mix=0.25,
+        surprise_fraction=0.5,
+    )
+    games = nano_games()
+
+    with SelfPlayWorkers(NANO, network, settings) as alone:
+        expected, _ = alone.play(games)
+    with SelfPlayWorkers(NANO, network, replace(settings, self_play_workers=2)) as two:
+        played, _ = two.play(games)
+
+    for one, other in zip(expected, played, strict=True):
+        assert_same(one, other)
+    samples = [sample for result in expected for sample in result.samples]
+    assert any(sample.opponent_policy is not None for sample in samples)
+    assert all(len(sample.short_values) == 2 for sample in samples)
+    assert all(sample.root_value is not None for sample in samples)
+    assert all(sample.surprise is not None for sample in samples)
+
+
 def test_the_workers_play_with_the_weights_of_each_generation() -> None:
     game = TicTacToe()
     network = PerBoardModule(game.action_space_size).eval()

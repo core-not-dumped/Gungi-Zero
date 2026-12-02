@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import fields, replace
 from typing import Any
 
@@ -24,6 +24,7 @@ _INTEGERS = (
     "checkpoint_every",
     "blocks",
     "channels",
+    "learning_rate_decay_generations",
 )
 _REALS = (
     "learning_rate",
@@ -34,11 +35,27 @@ _REALS = (
     "initial_start_fraction",
     # Gumbel 자가 대국의 Q 배율. 평가(`EVALUATION_GUMBEL`)는 바꾸지 않는다.
     "c_scale",
+    # 6단계의 학습 방법 (`TrainingConfig`). 0 이면 끈다.
+    "soft_policy_weight",
+    "opponent_policy_weight",
+    "short_value_weight",
+    "value_mix",
+    "surprise_fraction",
+    "learning_rate_final_fraction",
+    "weight_average_decay",
 )
-# 덮어쓸 수 있는 이름 → 값의 자료형.
-OVERRIDABLE: dict[str, type] = {
+
+
+def _horizons(text: str) -> tuple[float, ...]:
+    """`3,10` → `(3.0, 10.0)`."""
+    return tuple(float(part) for part in text.split(","))
+
+
+# 덮어쓸 수 있는 이름 → 명령의 글자를 값으로 바꾸는 법.
+OVERRIDABLE: dict[str, Callable[[str], Any]] = {
     **{name: int for name in _INTEGERS},
     **{name: float for name in _REALS},
+    "short_value_horizons": _horizons,
     # 자가 대국의 탐색 방식 (`scripts.shared.setups.with_method`). 다른 값보다 먼저 바꾼다.
     "method": str,
 }

@@ -94,6 +94,7 @@ def play_generation(
         parallel=config.parallel_games,
         device=device,
         cache=cache,
+        extras=config.sample_extras,
     )
     asked = counted.boards if cache is None else cache.asked
     return results, EvaluationStats(asked, counted.boards, counted.calls)

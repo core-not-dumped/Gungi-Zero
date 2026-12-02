@@ -1,25 +1,28 @@
 """자가 대국. 돌려준 `Episode` 와 학습 샘플만 본다."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from functools import cache
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
 import pytest
+import torch
 
 from ai.mcts import RootNoise
 from ai.self_play import (
+    SampleExtras,
     SelfPlayConfig,
     SelfPlayResult,
     TrainingSample,
     play_self_play_episode,
 )
 from games.base import Game, Outcome, Player
-from games.mini_gungi import EndReason, Gungi
+from games.mini_gungi import EndReason, Gungi, PieceType, Placement
 from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import TicTacToe
-from scripts.shared.hyperparameters import NANO_GUNGI_SELF_PLAY, TICTACTOE_SELF_PLAY
+from scripts.shared.hyperparameters import GUMBEL, NANO_GUNGI_SELF_PLAY, TICTACTOE_SELF_PLAY
 from tests.stub_networks import UniformNetwork
 
 # 탐색 횟수만 줄여 빠르게 돈다.
@@ -231,3 +234,158 @@ def test_an_episode_can_start_from_a_given_position() -> None:
 
     # `ply` 2 에서 시작해도 첫 수들은 방문 수에 비례해 고른다.
     assert off_the_top > 0
+
+
+# --- 학습 방법이 더하는 정보 (M2~M5) -------------------------------------------------------------
+
+
+class ScriptedNetwork:
+    """`ply` 마다 정한 가치와 가장 좋은 정규형 행동을 낸다. 군의 텐서의 마지막 평면이 진행도다."""
+
+    def __init__(self, game: Gungi, move_limit: int, script: Sequence[tuple[float, int | None]]):
+        self._actions = game.action_space_size
+        self._move_limit = move_limit
+        self._script = script
+
+    def __call__(self, boards: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        logits = torch.zeros(len(boards), self._actions)
+        values = torch.zeros(len(boards))
+        for row, board in enumerate(boards):
+            value, favoured = self._script[round(board[-1, 0, 0].item() * self._move_limit)]
+            values[row] = value
+            if favoured is not None:
+                logits[row, favoured] = 50.0
+        return logits, values
+
+
+# 탐색 한 번이면 루트 Q 는 (루트의 평가 + 둔 수의 가치) / 2 라 손으로 계산할 수 있다.
+ONE_SIMULATION = SelfPlayConfig(1, gumbel=GUMBEL)
+# λ 는 1 - 1/2 = 0.5 와 0 이다. 둘째는 지금 국면의 루트 Q 그대로다.
+ALL_EXTRAS = SampleExtras(
+    opponent_policy=True, short_value_horizons=(2.0, 1.0), root_value=True, surprise=True
+)
+
+
+def drawn_in_three() -> SelfPlayResult:
+    game = Gungi(replace(NANO_GUNGI, move_limit=3))
+    network = ScriptedNetwork(game, 3, [(0.6, None), (-0.2, None), (0.4, None)])
+    result = play_self_play_episode(game, network, ONE_SIMULATION, seed=0, extras=ALL_EXTRAS)
+    assert len(result.samples) == 3
+    assert result.episode.outcome is Outcome.DRAW
+    return result
+
+
+# 2x2 판에 帥 만 하나씩 있다. 선수가 a1 → b1 로 비켜도 후수가 b2 → b1 로 잡는다.
+MARSHALS = replace(
+    NANO_GUNGI, width=2, height=2, setup=(Placement(PieceType.MARSHAL, 0, 0),), move_limit=10
+)
+
+
+def lost_in_two() -> tuple[Gungi, SelfPlayResult]:
+    game = Gungi(MARSHALS)
+
+    def index(text: str) -> int:
+        return game.action_index(game.parse_move(text))
+
+    # 후수의 b2-b1 은 정규형(180° 회전)에서 a1-a2 다.
+    script = [(0.2, index("a1-b1")), (0.5, index("a1-a2"))]
+    network = ScriptedNetwork(game, 10, script)
+    result = play_self_play_episode(game, network, ONE_SIMULATION, seed=0, extras=ALL_EXTRAS)
+    assert [game.render_move(move) for move in result.episode.moves] == ["a1-b1", "b2-b1"]
+    assert result.episode.outcome is Outcome.SECOND_WINS
+    return game, result
+
+
+def test_the_root_value_is_kept_for_the_side_to_move() -> None:
+    # (0.6 - -0.2) / 2, (-0.2 - 0.4) / 2, (0.4 + 무승부 0) / 2
+    assert [s.root_value for s in drawn_in_three().samples] == pytest.approx([0.4, -0.3, 0.2])
+    # (0.2 - 0.5) / 2, (0.5 + 이김 1) / 2
+    _, lost = lost_in_two()
+    assert [s.root_value for s in lost.samples] == pytest.approx([-0.15, 0.75])
+
+
+def test_the_short_value_averages_the_coming_root_values_and_the_result() -> None:
+    # 0.5·0.4 + 0.25·0.3 + 0.125·0.2 + 0.125·0,  0.5·-0.3 + 0.25·-0.2 + 0.25·0,  0.5·0.2 + 0.5·0
+    drawn = [s.short_values for s in drawn_in_three().samples]
+    assert [first for first, _ in drawn] == pytest.approx([0.3, -0.2, 0.1])
+    assert [second for _, second in drawn] == pytest.approx([0.4, -0.3, 0.2])
+    # 0.5·-0.15 + 0.25·-0.75 + 0.25·-1,  0.5·0.75 + 0.5·1
+    _, lost = lost_in_two()
+    values = [s.short_values for s in lost.samples]
+    assert [first for first, _ in values] == pytest.approx([-0.5125, 0.875])
+    assert [second for _, second in values] == pytest.approx([-0.15, 0.75])
+
+
+def test_the_opponent_policy_is_seen_from_the_side_to_move() -> None:
+    game, result = lost_in_two()
+    first, last = result.samples
+
+    # 선수의 눈에는 후수의 수가 원래 좌표 그대로다.
+    assert first.opponent_policy is not None
+    best = first.opponent_policy.indices[first.opponent_policy.probabilities.argmax()]
+    assert best == game.action_index(game.parse_move("b2-b1"))
+    # 마지막 국면에는 다음 수가 없다.
+    assert last.opponent_policy is None
+
+
+@pytest.mark.parametrize("player", Player)
+def test_the_opponent_policy_holds_the_next_policy_target_of_both_sides(player: Player) -> None:
+    game = Gungi(NANO_GUNGI)
+    network = UniformNetwork(game.tensor_shape, game.action_space_size)
+    config = SelfPlayConfig(16, gumbel=GUMBEL)
+    checked = 0
+    for seed in range(5):
+        result = play_self_play_episode(game, network, config, seed=seed, extras=ALL_EXTRAS)
+        steps = list(steps_of(game, result))
+        for (position, _, sample), (following, _, reply) in pairwise(steps):
+            if position.player is not player:
+                continue
+            checked += 1
+            seen = sample.opponent_policy
+            assert seen is not None
+            assert seen.probabilities.all()
+            assert seen.probabilities.sum() == pytest.approx(1.0)
+            for index, probability in zip(seen.indices, seen.probabilities, strict=True):
+                original = game.from_canonical_action_index(position, int(index))
+                move = game.move_from_action_index(original)
+                assert move in game.legal_moves(following)
+                assert probability == reply.policy[canonical_index(game, following, move)]
+    assert checked
+
+
+def test_the_surprise_is_the_divergence_of_the_policy_target_from_the_prior() -> None:
+    game = Gungi(MARSHALS)
+    start = game.initial_position()
+    indices = [game.action_index(move) for move in game.legal_moves(start)]
+    # 셋의 사전 확률은 1/8, 2/8, 5/8 이다.
+    priors = np.array([1, 2, 5]) / 8
+    logits = torch.full((game.action_space_size,), 9.0)
+    logits[indices] = torch.log(torch.tensor([1.0, 2.0, 5.0]))
+
+    def network(boards: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return logits.repeat(len(boards), 1), torch.zeros(len(boards))
+
+    config = SelfPlayConfig(4, gumbel=GUMBEL)
+    sample = play_self_play_episode(game, network, config, seed=0, extras=ALL_EXTRAS).samples[0]
+
+    target = sample.policy[indices]
+    assert sample.surprise == pytest.approx((target * np.log(target / priors)).sum(), abs=1e-6)
+    assert sample.surprise is not None and sample.surprise > 0.01
+
+
+def test_a_search_that_agrees_with_the_prior_is_not_surprising() -> None:
+    game = Gungi(replace(NANO_GUNGI, move_limit=1))
+    network = UniformNetwork(game.tensor_shape, game.action_space_size)
+    config = SelfPlayConfig(4, gumbel=GUMBEL)
+    [sample] = play_self_play_episode(game, network, config, seed=0, extras=ALL_EXTRAS).samples
+
+    assert sample.surprise == pytest.approx(0.0, abs=1e-9)
+    assert sample.surprise is not None and sample.surprise >= 0
+
+
+def test_a_sample_holds_no_extras_unless_they_are_asked_for() -> None:
+    for _, result in nano_results():
+        for sample in result.samples:
+            extras = (sample.opponent_policy, sample.root_value, sample.surprise)
+            assert extras == (None, None, None)
+            assert sample.short_values == ()
