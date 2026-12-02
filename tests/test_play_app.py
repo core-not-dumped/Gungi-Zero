@@ -439,9 +439,66 @@ def test_ai_advice_is_shown_on_the_persons_turn_until_a_move_is_played() -> None
     app.click(app.square_rect(move.target).center)
     if app.session.choosing is not None:
         press(app, "잡기")
+    # 상대 차례에는 보이지 않는다.
     assert app.advice == ()
-    # 상대 차례에는 물을 수 없다.
-    assert "AI 추천수" not in labels(app)
+
+
+def advice_button(app: App):
+    [button] = [button for button in app.buttons() if button.label == "AI 추천수"]
+    return button
+
+
+def test_the_advice_button_turns_the_advice_on_and_off() -> None:
+    app = advised_app()
+    press(app, "대국 시작")
+    assert app.session is not None
+    assert not advice_button(app).selected
+    assert app.advice == ()
+
+    press(app, "AI 추천수")
+    assert advice_button(app).selected
+    assert app.advice != ()
+
+    # 켜 두면 상대 차례가 지나 내 차례가 올 때마다 다시 누르지 않아도 보인다.
+    play_first_advice(app)
+    assert app.advice == ()
+    assert advice_button(app).selected
+    wait_for_opponent(app)
+    assert not app.session.opponent_to_move
+    assert list(app.advice) == advice_of(app.session.position)[0]
+    draw(app)
+
+    press(app, "AI 추천수")
+    assert not advice_button(app).selected
+    assert app.advice == ()
+
+
+# 버튼은 누르는 동안 내려앉고, 버튼 위에서 뗄 때 동작한다.
+
+
+def test_a_button_sinks_while_held_and_acts_when_released_on_it() -> None:
+    app = new_app()
+    [start] = [button for button in app.buttons() if button.label == "대국 시작"]
+
+    app.mouse_down(start.rect.center)
+    [held] = [button for button in app.buttons() if button.label == "대국 시작"]
+    assert held.pressed
+    assert app.session is None
+    draw(app)
+
+    app.mouse_up(start.rect.center)
+    assert app.session is not None
+
+
+def test_releasing_off_the_button_cancels_it() -> None:
+    app = new_app()
+    [start] = [button for button in app.buttons() if button.label == "대국 시작"]
+
+    app.mouse_down(start.rect.center)
+    app.mouse_up((5, 5))
+
+    assert app.session is None
+    assert not any(button.pressed for button in app.buttons())
 
 
 def test_ai_advice_is_offered_between_two_people_and_in_puzzles() -> None:

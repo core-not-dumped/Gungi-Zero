@@ -8,7 +8,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 
 import pygame
@@ -70,6 +70,10 @@ ADVICE_ARROW_ALPHA = (200, 140, 140)
 STANDING_MINE = (236, 214, 160)
 STANDING_THEIRS = (96, 70, 40)
 BUTTON = (84, 76, 66)
+# 버튼이 떠 있는 높이와 그림자, 누르는 동안 면을 어둡게 하는 비율.
+BUTTON_LIFT = 3
+BUTTON_SHADOW = (24, 21, 18)
+BUTTON_PRESSED_SHADE = 0.8
 BUTTON_SELECTED = (166, 112, 48)
 # 주인별 (말 바탕, 말 글자).
 PIECE_COLORS = {
@@ -128,6 +132,8 @@ class Button:
     rect: pygame.Rect
     action: Callable[[], None]
     selected: bool = False
+    # 마우스로 누르고 있는 동안. 내려앉아 보인다.
+    pressed: bool = False
 
 
 class App:
@@ -177,8 +183,10 @@ class App:
         self._evaluation: _Evaluation | None = None
         """마지막으로 받은 단계의 추천수. `background` 가 단계마다 바꾸고, 국면이 바뀌어도 새
         결과가 올 때까지 남는다."""
-        self._advice_asked: GungiPosition | None = None
-        """사람이 추천수를 본 국면. 국면이 바뀌면 보이지 않는다."""
+        self._advice_on = False
+        """추천수를 켰는가. 켜 두면 사람 차례마다 보인다."""
+        self._pressed: tuple[str, tuple[int, ...]] | None = None
+        """마우스로 누르고 있는 버튼의 (이름, 자리)."""
         self._session_puzzle: tuple[int, int] | None = None
         """지금 두는 묘수풀이의 (급수, 번호)."""
         self._human = Player.FIRST
@@ -237,12 +245,26 @@ class App:
     # 입력
 
     def click(self, point: tuple[int, int]) -> None:
+        """누르고 바로 뗀다."""
+        self.mouse_down(point)
+        self.mouse_up(point)
+
+    def mouse_down(self, point: tuple[int, int]) -> None:
+        """버튼이면 누른 채로 두고(뗄 때 동작한다), 판이면 바로 칸을 누른다."""
         for button in self.buttons():
             if button.rect.collidepoint(point):
-                button.action()
+                self._pressed = (button.label, tuple(button.rect))
                 return
         if self.session is not None:
             self.session.click(self._square_at(self.session, point))
+
+    def mouse_up(self, point: tuple[int, int]) -> None:
+        """누른 버튼 위에서 떼면 그 버튼이 동작한다. 밖에서 떼면 취소다."""
+        pressed, self._pressed = self._pressed, None
+        for button in self.buttons():
+            if (button.label, tuple(button.rect)) == pressed and button.rect.collidepoint(point):
+                button.action()
+                return
 
     def key(self, key: int, text: str) -> None:
         """설정 화면에서 시드를 숫자와 백스페이스로 고친다."""
@@ -301,8 +323,8 @@ class App:
         return self.session.log[max(end - LOG_LINES, 0) : end]
 
     def tick(self, now_ms: int) -> None:
-        """형세를 갱신하고, 상대의 차례가 되고 `OPPONENT_DELAY_MS` 가 지나면 상대가 둔다."""
-        self._refresh_evaluation()
+        """상대의 차례가 되고 `OPPONENT_DELAY_MS` 가 지나면 상대가 두고, 형세를 갱신한다.
+        상대가 둔 국면도 같은 틱에 묻는다."""
         if self.session is None or not self.session.opponent_to_move:
             self._opponent_due = None
         elif self._opponent_due is None:
@@ -310,6 +332,7 @@ class App:
         elif now_ms >= self._opponent_due:
             self._opponent_due = None
             self.session.play_opponent()
+        self._refresh_evaluation()
 
     def _start(self) -> None:
         game = self._variants[self._variant][1]
@@ -418,14 +441,15 @@ class App:
 
     @property
     def advice(self) -> tuple[tuple[GungiMove, float], ...]:
-        """지금 국면에 대해 물은 AI 추천수. 탐색이 단계를 마칠 때마다 다듬어진다. 묻지 않았거나
-        국면이 바뀌었거나 첫 단계가 아직 오지 않았으면 비어 있다."""
+        """지금 국면의 AI 추천수. 켜 두었고 사람 차례일 때만 보이며, 탐색이 단계를 마칠 때마다
+        다듬어진다. 첫 단계가 아직 오지 않았으면 비어 있다."""
         session = self.session
         evaluation = self._evaluation
         if (
             session is None
             or evaluation is None
-            or self._advice_asked != session.position
+            or not self._advice_on
+            or not self._can_ask_advice()
             or evaluation.session is not session
             or evaluation.position != session.position
         ):
@@ -444,11 +468,9 @@ class App:
             and session.choosing is None
         )
 
-    def _ask_advice(self) -> None:
-        if self.session is None or not self._can_ask_advice():
-            return
+    def _toggle_advice(self) -> None:
+        self._advice_on = not self._advice_on
         self._refresh_evaluation()
-        self._advice_asked = self.session.position
 
     def _back_to_setup(self) -> None:
         self.session = None
@@ -485,7 +507,17 @@ class App:
     # 배치
 
     def buttons(self) -> list[Button]:
-        """지금 화면에 있는 버튼. 그리기와 클릭이 같은 목록을 본다."""
+        """지금 화면에 있는 버튼. 그리기와 클릭이 같은 목록을 본다. 누르고 있는 버튼은
+        `pressed` 다."""
+        pressed = self._pressed
+        return [
+            replace(button, pressed=True)
+            if (button.label, tuple(button.rect)) == pressed
+            else button
+            for button in self._layout_buttons()
+        ]
+
+    def _layout_buttons(self) -> list[Button]:
         if self.session is None:
             return self._setup_buttons()
         if self._session_puzzle is None:
@@ -501,9 +533,10 @@ class App:
             for index, (label, stack) in enumerate((("잡기", False), ("쌓기", True))):
                 rect = pygame.Rect(PANEL_LEFT + index * 130, 200, 120, 44)
                 buttons.append(Button(label, rect, partial(self.session.choose, stack=stack)))
-        elif self._can_ask_advice():
+        elif self._advisor() is not None and self.session.outcome is None:
+            # 켜고 끄는 스위치다. 상대 차례에도 끌 수 있게 둔다.
             rect = pygame.Rect(PANEL_LEFT, 200, 140, 44)
-            buttons.append(Button("AI 추천수", rect, self._ask_advice))
+            buttons.append(Button("AI 추천수", rect, self._toggle_advice, self._advice_on))
         return buttons
 
     def _setup_buttons(self) -> list[Button]:
@@ -608,9 +641,20 @@ class App:
             self._draw_standing(surface, self.session)
             self._draw_panel(surface, self.session)
         for button in self.buttons():
-            color = BUTTON_SELECTED if button.selected else BUTTON
-            pygame.draw.rect(surface, color, button.rect, border_radius=6)
-            self._write(surface, button.label, 20, TEXT, center=button.rect.center)
+            self._draw_button(surface, button)
+
+    def _draw_button(self, surface: pygame.Surface, button: Button) -> None:
+        """떠 있는 버튼: 아래에 그림자를 깔고 면을 그 위로 올린다. 누르는 동안은 면이 그림자
+        자리로 내려앉고 조금 어두워진다."""
+        color = BUTTON_SELECTED if button.selected else BUTTON
+        lift = 0 if button.pressed else BUTTON_LIFT
+        if button.pressed:
+            color = tuple(round(part * BUTTON_PRESSED_SHADE) for part in color)
+        shadow = button.rect.move(0, BUTTON_LIFT)
+        pygame.draw.rect(surface, BUTTON_SHADOW, shadow, border_radius=6)
+        face = button.rect.move(0, BUTTON_LIFT - lift)
+        pygame.draw.rect(surface, color, face, border_radius=6)
+        self._write(surface, button.label, 20, TEXT, center=face.center)
 
     def _draw_setup(self, surface: pygame.Surface) -> None:
         self._write(surface, "군의 대국", 36, TEXT, topleft=(80, 50))
@@ -884,7 +928,9 @@ def run(app: App) -> None:
                 if event.type == pygame.QUIT:
                     return
                 if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                    app.click(event.pos)
+                    app.mouse_down(event.pos)
+                elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                    app.mouse_up(event.pos)
                 elif event.type == pygame.MOUSEMOTION:
                     app.hover(event.pos)
                 elif event.type == pygame.MOUSEWHEEL:
