@@ -40,7 +40,7 @@ LOG_LINE = 24
 LOG_LINES = (WINDOW_SIZE[1] - LOG_TOP - 10) // LOG_LINE
 # 판 아래의 형세 막대.
 STANDING_TOP = 590
-STANDING_WIDTH = 300
+STANDING_WIDTH = 420
 STANDING_HEIGHT = 18
 
 # 한자와 ▲▽ 를 가진 글꼴. 앞에서부터 설치된 것을 쓴다.
@@ -616,22 +616,30 @@ class App:
             y = self.square_rect(geometry.square(0, row)).centery
             self._write(surface, name, 20, TEXT, center=(BOARD_LEFT - 22, y))
 
+    def standing_ends(self) -> tuple[str, str]:
+        """형세 막대의 (왼쪽, 오른쪽) 이름. 왼쪽이 사람(사람끼리면 선수) 쪽이다."""
+        if self.session is not None and self.session.human is None:
+            return "▲", "▽"
+        return "나", "AI"
+
     def _draw_standing(self, surface: pygame.Surface, session: PlaySession) -> None:
-        """판 아래에 형세 막대: 왼쪽부터 사람 쪽 몫을 채운다."""
+        """판 아래에 형세 막대: 왼쪽부터 사람 쪽 몫을 채운다. 경계가 가운데 표시선에 있으면
+        50:50 이다. 숫자는 적지 않는다."""
         standing = self.standing
         if standing is None:
             return
-        whose = "나" if session.human is not None else PLAYER_NAMES[Player.FIRST]
-        self._write(surface, "형세", 20, TEXT, midleft=(BOARD_LEFT, STANDING_TOP))
+        left, right = self.standing_ends()
         bar = pygame.Rect(0, 0, STANDING_WIDTH, STANDING_HEIGHT)
-        bar.midleft = (BOARD_LEFT + 50, STANDING_TOP)
+        bar.midleft = (BOARD_LEFT + 40, STANDING_TOP)
         pygame.draw.rect(surface, STANDING_THEIRS, bar)
         mine = bar.copy()
         mine.width = round(bar.width * standing)
         pygame.draw.rect(surface, STANDING_MINE, mine)
         pygame.draw.rect(surface, CELL_BORDER, bar, 1)
-        label = f"{whose} {standing:.0%}"
-        self._write(surface, label, 18, TEXT, midleft=(bar.right + 12, STANDING_TOP))
+        middle = bar.centerx
+        pygame.draw.line(surface, TEXT, (middle, bar.top - 4), (middle, bar.bottom + 3), 2)
+        self._write(surface, left, 20, TEXT, midright=(bar.left - 10, STANDING_TOP))
+        self._write(surface, right, 20, TEXT, midleft=(bar.right + 10, STANDING_TOP))
 
     def _draw_tower(self, surface: pygame.Surface, tower: TowerView, cell: pygame.Rect) -> None:
         """위 말을 크게 위에, 아래 말을 작게 그 밑에 그린다."""

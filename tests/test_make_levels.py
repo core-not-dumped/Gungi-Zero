@@ -186,3 +186,32 @@ def test_several_targets_can_be_refined_in_the_same_round(
     # 오차가 아주 작아 두 목표 모두 다시 잰다.
     targets = ["--targets", "-400", "-300", "--tolerance", "0.001"]
     assert make_levels.main([*arguments, *targets]) == 0
+
+
+def test_the_weak_bases_can_be_chosen_by_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log = rating_log(tmp_path, monkeypatch, capsys)
+    monkeypatch.setattr(make_levels, "solution_of", lambda setup, path: None)
+    output = tmp_path / "levels.json"
+    arguments = ["--elo-log", str(log), "--device", "cpu", "--output", str(output)]
+
+    bases = ["--bases", "2", "3", "--targets", "0", "--tolerance", "1000"]
+    assert make_levels.main([*arguments, *bases]) == 0
+
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    _, summary = make_levels.read_rating_log(log)
+    ratings = dict(summary["ratings"])
+    strongest = max(ratings, key=lambda generation: (ratings[generation], generation))
+    # 가장 강한 세대는 늘 기반이다. 첫 저장 세대(기본 기반)는 고른 것이 아니면 빠진다.
+    used = {Path(candidate["path"]).name for candidate in report["candidates"]}
+    assert used == {f"generation-{number:04d}.pt" for number in (strongest, 2, 3)}
+
+
+def test_a_base_without_a_checkpoint_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log = rating_log(tmp_path, monkeypatch, capsys)
+
+    with pytest.raises(SystemExit):
+        make_levels.main(["--elo-log", str(log), "--bases", "7"])

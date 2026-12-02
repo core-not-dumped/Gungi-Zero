@@ -683,3 +683,15 @@ def test_with_a_winning_move_the_standing_leans_to_the_person(tmp_path: Path) ->
 
     standing = app.standing
     assert standing is not None and standing > 0.75
+
+
+def test_the_standing_bar_names_its_two_ends() -> None:
+    app = advised_app()
+    press(app, "대국 시작")
+    # 왼쪽이 사람, 오른쪽이 AI. 경계가 가운데면 50:50 이다.
+    assert app.standing_ends() == ("나", "AI")
+
+    app = advised_app()
+    press(app, "사람")
+    press(app, "대국 시작")
+    assert app.standing_ends() == ("▲", "▽")

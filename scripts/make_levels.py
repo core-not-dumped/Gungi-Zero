@@ -248,6 +248,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--tolerance", type=float, default=LEVEL_TOLERANCE)
     parser.add_argument("--workers", type=int, default=1, help="대진을 두는 프로세스 수")
     parser.add_argument("--output", type=Path, help="기본은 levels/<게임>.json")
+    parser.add_argument(
+        "--bases",
+        type=int,
+        nargs="+",
+        help="가장 강한 세대와 함께 쓸 약한 기반 세대. 기본은 첫 저장 세대(`LEVEL_BASES`)",
+    )
     args = parser.parse_args(argv)
     if args.tolerance <= 0:
         parser.error("--tolerance 는 0 보다 크다")
@@ -315,7 +321,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         method,
     )
     saved = list(files)
-    early = [saved[i - 1] for i in LEVEL_BASES if i <= len(saved)]
+    early = args.bases or [saved[i - 1] for i in LEVEL_BASES if i <= len(saved)]
+    missing = sorted(set(early) - set(files))
+    if missing:
+        parser.error(f"체크포인트가 없는 기반 세대다: {missing}")
     bases = list(dict.fromkeys([strongest, *early]))
     # 앞의 것이 그럴듯하게 진다: 좁은 것이 먼저, 같은 넓이면 강한 세대가 먼저.
     families = [(base, *width) for width in LEVEL_WIDTHS for base in bases]
