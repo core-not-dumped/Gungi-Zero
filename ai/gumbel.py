@@ -293,7 +293,11 @@ class GumbelSearch(Generic[PositionT, MoveT]):
         policy = np.zeros(self._game.action_space_size, dtype=np.float32)
         indices = canonical_action_indices(self._game, root.position, root.moves)
         policy[indices] = _softmax(root.logits, sigma)
-        return SearchResult(root.moves, tuple(root.child_visits), policy, chosen=root.moves[chosen])
+        # 루트 Q: PUCT(`ai.mcts`)와 같은 정의다. 자식의 가치 합은 루트에서 둘 차례인 쪽 시점이다.
+        value = (root.raw_value + sum(root.child_value_sums)) / (1 + sum(root.child_visits))
+        return SearchResult(
+            root.moves, tuple(root.child_visits), policy, chosen=root.moves[chosen], value=value
+        )
 
 
 def _best_considered(

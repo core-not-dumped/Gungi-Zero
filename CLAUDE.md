@@ -5,9 +5,9 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 
 코드를 만지기 전에 `CONTEXT.md`(용어)와 건드리는 영역의 `docs/adr/`(되돌리기 어려운 결정)를 읽는다.
 
-## 현재: 5단계 뒤 — 미니 난이도 단계와 형세 표시 (티켓 04)
+## 현재: 5단계 뒤 — 다음 단계는 정하지 않았다
 
-5단계(미니 군의 학습)는 2026-12-02 에 끝났다. 결과는 `docs/mini-training-report.md` 이고, 가장 강한 세대는 `checkpoints/mini-day/B/generation-1020.pt`(git 제외, 시험 시작 판 기준 Elo 약 1610, 탐색 AI 깊이 3 보다 약 260 높다)다. 다음은 `.scratch/mini-training/issues/04-mini-levels-in-play-screen.md` 다. 설계는 `.scratch/mini-training/spec.md` 와 ADR-0010 에 있다.
+5단계(미니 군의 학습)는 2026-12-02 에 끝났다. 결과는 `docs/mini-training-report.md` 이고, 가장 강한 세대는 `checkpoints/mini-day/B/generation-1020.pt`(git 제외, 시험 시작 판 기준 Elo 약 1610, 탐색 AI 깊이 3 보다 약 260 높다)다. 뒤이은 티켓 04(미니 난이도 단계와 형세 표시, `.scratch/mini-training/issues/04-mini-levels-in-play-screen.md`)도 2026-12-02 에 끝났다 — 1000 목표의 단계는 후보가 없어 889 로 남았다. 설계는 `.scratch/mini-training/spec.md` 와 ADR-0010 에 있다.
 
 ## 2.5단계 — 나노 군의 검증 (완료 기준을 아직 넘지 못함)
 
@@ -31,7 +31,8 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 - `uv run wandb sweep sweeps/nano-wide.yaml` 뒤 `uv run wandb agent <ID>` — 튜닝 실험을 차례로 돌린다(`scripts.tune`). 채점은 시험 판이 아니라 연습용 판이다. 시험 판 점수로 설정을 고르지 않는다.
 - `uv run python -m scripts.grade --checkpoint <파일>…` — 저장한 세대를 빠르게 채점한다(나노는 시험 판, 그 밖의 게임은 랜덤 AI·기준 세대와의 대국). `--game mini-gungi` 로 게임을 고른다. 미니는 `--opening-set test|practice`(기본 test)로 시험 시작 판·연습 시작 판을 고르고(`rate` 도 같다), 하이퍼파라미터는 연습 시작 판으로 고른다 (ADR-0010). 두 묶음의 지문은 고정값이라 룰 엔진을 바꾸면 채점이 멈춘다. 그때는 `scripts/shared/openings.py` 와 ADR-0010 의 지문을 고친다(나노 연습용 판과 같은 관례).
 - `uv run python -m scripts.rate --checkpoint-dir <폴더> > <기록>` — 저장한 세대마다 Elo(랜덤 AI 0점)를 매겨 wandb 의 새 run 에 적는다. `--game` 으로 게임을 고른다. 나노의 시작 판은 시험 판이라 풀이가 있어야 하고, 그 밖은 3수(미니는 5수) 안에 승패가 강제되지 않는 판이다. Gumbel 로 학습한 세대는 `--method gumbel` 로 둔다. 신경망이 두므로 `--device cuda`(기본)로 돌린다 — CPU 에서는 신경망끼리의 대진 하나가 몇 시간 걸린다(2026-12-01). 이 대진 안의 상대값이라 완료 기준을 대신하지 않는다.
-- `uv run python -m scripts.make_levels --elo-log <기록> --device cpu --workers 16` — Elo 600·700·800·900(±20, 맨 위보다 낮게 깎는다)과 맨 위 단계를 `levels/` 에 저장한다(git 제외). 맨 위는 풀이가 있으면 완벽한 상대, 없으면 가장 강한 세대다. 아래 단계는 가장 강한 세대나 이른 세대(탐색 32번)가 1위 수 대신 2·3위 수(방문 비율 10% 이상), 모자라면 2~5위 수(3% 이상)를 두는 확률을 맞춘다. 쓰인 가중치는 `levels/<게임>/` 에 복사한다. 있으면 `scripts.play` 에서 고를 수 있다.
+- `uv run python -m scripts.make_levels --elo-log <기록> --device cuda --workers 9` — 목표 Elo(±20, 맨 위보다 낮게 깎는다)마다의 단계와 맨 위 단계를 `levels/` 에 저장한다(git 제외). 목표는 나노 600·700·800·900, 그 밖은 600 부터 200 간격이고 마지막 목표와 맨 위 사이가 300 보다 크면 하나 더 더한다(소유자 결정, 2026-12-02). 맨 위는 풀이가 있으면 완벽한 상대, 없으면 가장 강한 세대이고 Elo 를 잰 방식(기록의 `method`)으로 둔다. 아래 단계는 가장 강한 세대나 이른 세대(PUCT 탐색 32번)가 1위 수 대신 2·3위 수(방문 비율 10% 이상), 모자라면 2~5위 수(3% 이상)를 두는 확률을 맞춘다. 풀이가 없는 게임은 기록의 점수를 고정하고 후보의 점수만 그 상대들에 맞춘다. 후보는 기록에 탐색 AI(`rate --search-depths`)가 있으면 탐색 AI 들·맨 위와 두고(랜덤 AI 전승 대진이 함께 맞추면 축을 끌어내린다, 2026-12-02), 탐색 AI 는 깊이마다 단계로 더한다. 이른 세대 기반은 Elo 를 재지 않은 저장 세대여도 된다. 단계 파일은 Elo 순이다. 쓰인 가중치는 `levels/<게임>/` 에 복사한다. 미니는 판정 3 의 기록(`checkpoints/mini-day/search-elo-B.out`, 시험 시작 판)으로 만든다.
+- `uv run python -m scripts.play` — pygame 대국 화면. `levels/<게임>.json` 이 있으면 그 판에서 난이도를 Elo 순으로 고른다(미니는 "탐색 AI 깊이 2 (Elo 1169)" 꼴의 탐색 AI 가 끼어 있다). 난이도가 있는 판에서는 가장 강한 신경망 단계가 PUCT 200번으로 사람 차례에 추천수를 보이고, 양쪽 차례 모두 판 아래에 형세(루트 Q 를 사람 쪽에서 (Q + 1) / 2, 사람끼리면 선수 쪽)를 막대로 보인다. 추천수 탐색은 국면마다 스레드 하나에서 돈다. 루트 Q 는 `SearchResult.value` 이고 Gumbel 은 같은 정의(루트 평가와 방문의 평균)다.
 - `uv run python -m scripts.make_puzzles` — 풀이에서 둘 차례인 쪽이 반드시 이기는 판(2수 이상)을 이기는 수를 찾기 어려운 정도로 초급·중급·고급 50판씩 뽑아 `puzzles/` 에 저장한다(git 제외, 약 3분). 있으면 `scripts.play` 의 나노 군의에서 "묘수풀이" 로 풀 수 있고 상대는 난이도 단계에서 고른다. 룰 엔진이나 풀이를 바꾸면 다시 만든다.
 - `uv run python -m scripts.benchmark` — 나노(`nano-long` 660세대)·미니(학습하지 않은 고정 시드 신경망)의 자가 대국 한 세대와 학습을 세 번 재어 가장 빠른 값을 JSON 한 줄과 표로 찍는다. `--workers 1 2 4`·`--self-play-device cuda cpu` 는 여럿을 차례로 잰다. `--profile` 은 룰 엔진·MCTS 트리·게임 어댑터·torch·학습의 몫(작업자 1개). 컴퓨터를 비워 두고 재고, 결과는 `docs/speedup.md` 에 적는다.
 - 탐색 AI(`eval/alphabeta.py`, ADR-0010)는 깊이 고정 negamax 알파베타이고 잎은 말 가치의 합이다(`scripts/shared/material.py`, 탑 아래 말 포함). 루트의 동점은 시드로 고르고 수 순서는 결과를 바꾸지 않는다. `grade`·`rate` 의 `--search-depths 1 2 3` 으로 상대·참가자로 더한다. 말 가치표는 후보끼리의 리그 `uv run python -m scripts.compare_piece_values --workers 8`(연습 시작 판, 깊이 1·2, 규칙은 ADR-0010)로 고르고 Optuna 로 고르지 않는다. ADR-0011 의 배치에서 고른 값은 兵 1·槍 3·大 6 이다. 바꾸면 상대 패널이 바뀌어 그 전의 Optuna 점수와 비교하지 않는다.
@@ -45,7 +46,7 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 ### 탐색 방식 (4단계)
 
 - 탐색 방식은 PUCT(`ai/mcts.py`)와 Gumbel(`ai/gumbel.py`, mctx `gumbel_muzero_policy` 와 같은 계산)이다. 자가 대국은 `SelfPlayConfig.gumbel` 이 있으면 Gumbel 이고, 루트 노이즈·`exploration_moves` 와 함께 쓰면 만들 때 `ValueError` 다. `scripts.shared.setups.with_method` 가 게임 설정을 Gumbel 로 바꾼다. 게임마다의 하이퍼파라미터는 모두 PUCT 이고, Gumbel 고유 값(`GUMBEL`, 평가용 `EVALUATION_GUMBEL` 은 노이즈 0)은 `scripts/shared/hyperparameters.py` 한 곳에 있다.
-- 평가 쪽은 `--method`(기본 `puct`)로 고른다: `scripts.grade`, `scripts.verify_tictactoe`, `scripts.benchmark`(여럿이면 차례로 잰다). `scripts.shared.players` 의 AI 도 `method` 를 받는다. 대국 화면·난이도·묘수풀이는 PUCT 그대로다.
+- 평가 쪽은 `--method`(기본 `puct`)로 고른다: `scripts.grade`, `scripts.verify_tictactoe`, `scripts.benchmark`(여럿이면 차례로 잰다). `scripts.shared.players` 의 AI 도 `method` 를 받는다. 대국 화면의 추천수·형세와 난이도의 아래 단계는 PUCT 다. 난이도의 맨 위 신경망 단계는 Elo 를 잰 방식으로 둔다(미니는 Gumbel).
 - `uv run python -m scripts.verify_tictactoe --method gumbel` — Gumbel, 탐색 50 으로 처음부터 학습해 PUCT 와 같은 기준(선수·후수 각 100판 무패)으로 잰다. 2026-11-29 에 통과했다(학습 시드 0, 가치 일치율 0.89). 초기 국면에서만 시작하면 temperature 가 없어 드문 국면을 겪지 못해 시드 0·1 이 후수에서 졌고(일치율 약 0.28), 자가 대국의 75% 를 도달 가능한 국면에서 시작해 시드 0~2 가 무패였다 (`TICTACTOE_GUMBEL_INITIAL_START_FRACTION`, 하이퍼파라미터의 바꾼 기록).
 - `uv run python -m scripts.compare_methods --device cuda` — 나노에서 (방식, 탐색 횟수 4·8·16·32·100, 시드 0~2) 30개 실행을 t056 으로 100세대씩 학습하고 연습용 판에서 주 점수(PUCT 50, 100세대)와 보조 점수(각자의 방식·학습 탐색 횟수, 20세대마다)를 채점해 `checkpoints/compare-methods/records.jsonl` 에 한 줄씩 남긴다. 끝난 실행은 건너뛰고, `--methods`·`--simulations`·`--seeds` 로 일부만 고른다. 연습용 판 지문이 ADR-0009 의 값이 아니면 학습 전에 멈춘다. `--decide` 는 기록만 읽어 ADR-0009 의 선택 규칙을 실행하고 고른 방식과 조항을 찍는다(30개가 다 있어야 한다). 시험 판은 규칙을 실행한 뒤에 채점한다.
 - 2026-11-29 의 30개 실행에서 규칙이 **조항 1 로 Gumbel** 을 골랐다(탐색 16 주 점수 3시드 평균 176.7 vs PUCT 155.0). 탐색 100 에서는 두 방식이 비슷하고, 같은 탐색 횟수에서 Gumbel 이 느리다. 점수·세대 시간·한계는 `docs/gumbel-comparison-report.md` 에 있다.

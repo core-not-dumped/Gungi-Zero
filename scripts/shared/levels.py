@@ -1,7 +1,7 @@
 """Elo 난이도 단계. `scripts.make_levels` 가 만들고 대국 화면(`scripts.play`)이 읽는다.
 
-단계 하나는 저장한 세대와 그 탐색 횟수·1위 대신 그다음 수를 두는 확률, 또는 완벽한 상대(풀이
-파일)다.
+단계 하나는 저장한 세대와 그 탐색 횟수·1위 대신 그다음 수를 두는 확률, 완벽한 상대(풀이 파일),
+또는 탐색 AI(깊이)다.
 점수는 `scripts.rate` 와 같은 대진 위의 상대값이다(랜덤 AI 0점).
 """
 
@@ -15,8 +15,14 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal
 
+from eval.elo import PairScore
 from eval.perfect import PerfectAI
-from scripts.shared.players import checkpoint_player, checkpoint_search, runner_up_player
+from scripts.shared.players import (
+    checkpoint_player,
+    checkpoint_search,
+    runner_up_player,
+    search_player,
+)
 from scripts.shared.setups import GameSetup
 from scripts.shared.solution import load_solution_once
 
@@ -31,19 +37,22 @@ def levels_path(game: str, directory: Path = LEVELS_DIR) -> Path:
 
 @dataclass(frozen=True, slots=True)
 class Level:
-    """`rating` 은 잰 Elo 다. `kind` 가 `"network"` 면 `path` 는 가중치 파일이고, `simulations`
-    번 탐색해 두되 `runner_up_probability` 의 확률로 1위 수 대신 2위부터 `1 + runner_ups` 위까지의
-    수(방문 비율 `min_share` 이상)를 둔다 (`scripts.shared.players.runner_up_player`).
-    `"perfect"` 면 `path` 는
-    풀이 파일이고 나머지는 쓰지 않는다."""
+    """`rating` 은 잰 Elo 다. `kind` 가 `"network"` 면 `path` 는 가중치 파일이고, `method`
+    (`"puct"`·`"gumbel"`)로 `simulations` 번 탐색해 두되 `runner_up_probability` 의 확률로 1위 수
+    대신 2위부터 `1 + runner_ups` 위까지의 수(방문 비율 `min_share` 이상)를 둔다
+    (`scripts.shared.players.runner_up_player`). `"perfect"` 면 `path` 는 풀이 파일이다.
+    `"search"` 면 깊이 `depth` 의 탐색 AI 다(`scripts.shared.players.search_player`). 쓰지 않는
+    값은 기본값 그대로다."""
 
     rating: float
-    kind: Literal["network", "perfect"]
-    path: str
+    kind: Literal["network", "perfect", "search"]
+    path: str = ""
     simulations: int = 0
     runner_up_probability: float = 0.0
     runner_ups: int = 0
     min_share: float = 0.0
+    method: str = "puct"
+    depth: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +61,43 @@ class LevelSet:
 
     game: str
     levels: tuple[Level, ...]
+
+
+def rating_against(
+    scores: Sequence[PairScore[Any]], fixed: Mapping[Any, float], *, prior_draws: float
+) -> float:
+    """`scores`(한 참가자가 `player` 인 성적들)에서 그 참가자의 Elo. 상대의 점수는 `fixed` 에
+    고정한다 — 새 대진이 이미 잰 점수를 끌고 가지 않는다. `prior_draws` 는 `eval.elo.fit_elo` 와
+    같다. 전승이나 전패만 있어 정해지지 않으면 `ValueError` 다."""
+    games = [score.wins + score.draws + score.losses + prior_draws for score in scores]
+    points = [score.wins + 0.5 * (score.draws + prior_draws) for score in scores]
+    if sum(points) in (0, sum(games)):
+        raise ValueError("전승이나 전패뿐이라 점수가 정해지지 않는다")
+    opponents = [fixed[score.opponent] for score in scores]
+
+    def surplus(rating: float) -> float:
+        """실제 승점에서 기대 승점을 뺀 값. `rating` 이 오를수록 준다."""
+        expected = sum(
+            count / (1 + 10 ** ((opponent - rating) / 400))
+            for count, opponent in zip(games, opponents, strict=True)
+        )
+        return sum(points) - expected
+
+    low, high = min(opponents) - 4000, max(opponents) + 4000
+    for _ in range(100):
+        middle = (low + high) / 2
+        low, high = (middle, high) if surplus(middle) > 0 else (low, middle)
+    return (low + high) / 2
+
+
+def stepped_targets(first: float, step: float, *, top: float) -> list[float]:
+    """`first` 부터 `step` 간격의 목표 점수. 마지막 목표와 맨 위 단계(`top`) 사이가 `step` 의
+    1.5배보다 크면 하나 더 더한다. 그래서 맨 위가 `first` 보다 반 간격 넘게 높으면 마지막 목표는
+    맨 위보다 반 간격에서 한 간격 반 낮다(`capped_targets` 가 맨 위 가까이로 깎는다)."""
+    targets = [first]
+    while top - targets[-1] > 1.5 * step:
+        targets.append(targets[-1] + step)
+    return targets
 
 
 def capped_targets(targets: Sequence[float], top: float, *, margin: float) -> list[float]:
@@ -145,6 +191,8 @@ def load_levels(path: Path) -> LevelSet:
 def level_name(level: Level) -> str:
     """대국 화면의 선택지 이름."""
     name = f"Elo {level.rating:.0f}"
+    if level.kind == "search":
+        return f"탐색 AI 깊이 {level.depth} ({name})"
     return f"{name} (완벽)" if level.kind == "perfect" else name
 
 
@@ -155,11 +203,15 @@ def opponent_factory(
     if level.kind == "perfect":
         solution = load_solution_once(setup, Path(level.path))
         return lambda game, seed: PerfectAI(solution, seed).choose
+    if level.kind == "search":
+        depth = level.depth
+        return lambda game, seed: search_player(setup, depth, seed).choose
     path = Path(level.path)
+    options = {"simulations": level.simulations, "device": device, "method": level.method}
     if level.runner_up_probability == 0:
-        player = checkpoint_player(setup, path, simulations=level.simulations, device=device)
+        player = checkpoint_player(setup, path, **options)
         return lambda game, seed: player.choose
-    search = checkpoint_search(setup, path, simulations=level.simulations, device=device)
+    search = checkpoint_search(setup, path, **options)
     probability = level.runner_up_probability
     width = {"runner_ups": level.runner_ups, "min_share": level.min_share}
     return lambda game, seed: runner_up_player(search, probability, seed, **width).choose
@@ -167,19 +219,20 @@ def opponent_factory(
 
 def advisor(
     setup: GameSetup, levels: LevelSet, *, simulations: int, device: str = "cpu"
-) -> Callable[[Any], list[tuple[Any, float]]] | None:
-    """대국 화면의 AI 추천수: 점수가 가장 높은 신경망 단계의 가중치로 `simulations` 번 탐색해
-    방문 비율이 큰 수부터 `(수, 비율)` 을 낸다. 신경망 단계가 없으면 `None` 이다."""
+) -> Callable[[Any], tuple[list[tuple[Any, float]], float]] | None:
+    """대국 화면의 AI 추천수와 형세: 점수가 가장 높은 신경망 단계의 가중치로 `simulations` 번
+    PUCT 로 탐색해 방문 비율이 큰 수부터의 `(수, 비율)` 과 루트 Q(둘 차례인 쪽 시점)를 낸다.
+    신경망 단계가 없으면 `None` 이다."""
     networks = [level for level in levels.levels if level.kind == "network"]
     if not networks:
         return None
     best = max(networks, key=lambda level: level.rating)
     search = checkpoint_search(setup, Path(best.path), simulations=simulations, device=device)
 
-    def advise(position: Any) -> list[tuple[Any, float]]:
+    def advise(position: Any) -> tuple[list[tuple[Any, float]], float]:
         result = search(position)
         total = sum(result.visits)
         ranked = sorted(zip(result.moves, result.visits, strict=True), key=lambda pair: -pair[1])
-        return [(move, visits / total) for move, visits in ranked]
+        return [(move, visits / total) for move, visits in ranked], result.value
 
     return advise

@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from ai.resnet import ResNet
+from eval.elo import PairScore
 from eval.solver import Value, Verdict
 from scripts.play import level_options
 from scripts.shared import levels as levels_module
@@ -21,9 +22,12 @@ from scripts.shared.levels import (
     next_probability,
     opponent_factory,
     pick_candidate,
+    rating_against,
     save_levels,
+    stepped_targets,
     with_copied_weights,
 )
+from scripts.shared.players import search_player
 from scripts.shared.setups import SETUPS
 
 SETUP = SETUPS["nano-gungi"]
@@ -31,6 +35,43 @@ SETUP = SETUPS["nano-gungi"]
 
 def level(rating: float, simulations: int = 800, checkpoint: str = "a.pt") -> Level:
     return Level(rating, "network", checkpoint, simulations)
+
+
+def test_stepped_targets_stop_once_the_top_is_close_enough() -> None:
+    # 1400 과 맨 위 사이가 214 라 300 이하다.
+    assert stepped_targets(600, 200, top=1614) == [600, 800, 1000, 1200, 1400]
+
+
+def test_stepped_targets_add_one_more_while_the_gap_to_the_top_is_over_one_and_a_half_steps() -> (
+    None
+):
+    # 1000 과 맨 위 사이가 350 이라 1200 을 더한다. 300 이면 더하지 않는다.
+    assert stepped_targets(600, 200, top=1350) == [600, 800, 1000, 1200]
+    assert stepped_targets(600, 200, top=1300) == [600, 800, 1000]
+
+
+def test_a_top_below_the_first_target_keeps_only_the_first() -> None:
+    assert stepped_targets(600, 200, top=500) == [600]
+
+
+def test_an_even_score_against_a_fixed_opponent_takes_its_rating() -> None:
+    scores = [PairScore("new", "old", 40, 20, 40)]
+    assert rating_against(scores, {"old": 1169.0}, prior_draws=1.0) == pytest.approx(1169.0)
+
+
+def test_the_rating_against_fixed_opponents_leaves_them_unchanged() -> None:
+    # 616 점에는 75%, 1169 점에는 25%: 그 사이의 가운데쯤이다. 상대의 점수는 움직이지 않는다.
+    scores = [PairScore("new", "a", 75, 0, 25), PairScore("new", "b", 25, 0, 75)]
+    fixed = {"a": 616.0, "b": 1169.0}
+    rating = rating_against(scores, fixed, prior_draws=0.0)
+
+    assert rating == pytest.approx((616 + 1169) / 2)
+    assert fixed == {"a": 616.0, "b": 1169.0}
+
+
+def test_a_clean_sweep_is_kept_finite_by_the_prior_draws() -> None:
+    rating = rating_against([PairScore("new", "a", 100, 0, 0)], {"a": 0.0}, prior_draws=1.0)
+    assert 800 < rating < 1000
 
 
 def test_targets_are_kept_below_the_top_level() -> None:
@@ -132,6 +173,29 @@ def test_a_file_in_another_format_is_refused(tmp_path: Path) -> None:
         load_levels(path)
 
 
+def test_a_search_level_survives_saving_and_loading_and_is_named_with_its_depth(
+    tmp_path: Path,
+) -> None:
+    levels = LevelSet("mini-gungi", (Level(749.6, "search", depth=2), level(900)))
+    path = tmp_path / "levels.json"
+    save_levels(levels, path)
+
+    loaded = load_levels(path)
+
+    assert loaded == levels
+    assert level_name(loaded.levels[0]) == "탐색 AI 깊이 2 (Elo 750)"
+    assert level_name(loaded.levels[1]) == "Elo 900"
+
+
+def test_the_search_opponent_plays_the_alphabeta_move() -> None:
+    mini = SETUPS["mini-gungi"]
+    game = mini.game
+    start = game.initial_position()
+    choose = opponent_factory(mini, Level(600, "search", depth=1))(game, 0)
+
+    assert choose(start) == search_player(mini, 1, seed=0).choose(start)
+
+
 def test_the_perfect_level_is_named_as_such() -> None:
     assert level_name(level(512.4)) == "Elo 512"
     assert level_name(Level(1490.6, "perfect", "s.pickle")) == "Elo 1491 (완벽)"
@@ -200,6 +264,29 @@ def test_the_play_screen_offers_random_first_then_the_saved_levels(tmp_path: Pat
     assert [name for name, _ in options] == ["Elo 0", "Elo 201"]
 
 
+def test_the_mini_play_screen_lists_the_search_ai_among_the_levels_by_rating(
+    tmp_path: Path,
+) -> None:
+    mini = SETUPS["mini-gungi"]
+    network = ResNet(mini.game.tensor_shape, mini.game.action_space_size, mini.network)
+    checkpoint = tmp_path / "generation-0001.pt"
+    torch.save(network.state_dict(), checkpoint)
+    networks = [Level(rating, "network", str(checkpoint), 2) for rating in (598.0, 1203.0)]
+    searches = [Level(rating, "search", depth=depth) for depth, rating in ((1, 616.0), (2, 1169.0))]
+    path = tmp_path / "mini-gungi.json"
+    save_levels(LevelSet("mini-gungi", (networks[0], searches[0], searches[1], networks[1])), path)
+
+    options = level_options(tmp_path)["미니 5x5"]
+
+    assert [name for name, _ in options] == [
+        "Elo 0",
+        "Elo 598",
+        "탐색 AI 깊이 1 (Elo 616)",
+        "탐색 AI 깊이 2 (Elo 1169)",
+        "Elo 1203",
+    ]
+
+
 def test_without_a_level_file_the_play_screen_has_no_levels(tmp_path: Path) -> None:
     assert level_options(tmp_path / "none") == {}
 
@@ -216,7 +303,10 @@ def test_the_advisor_ranks_the_moves_of_the_strongest_network(tmp_path: Path) ->
 
     advise = advisor(SETUP, levels, simulations=8)
     assert advise is not None
-    ranked = advise(game.initial_position())
+    ranked, value = advise(game.initial_position())
+
+    # 형세: 둘 차례인 쪽 시점의 루트 Q.
+    assert -1.0 <= value <= 1.0
 
     shares = [share for _, share in ranked]
     assert shares == sorted(shares, reverse=True)

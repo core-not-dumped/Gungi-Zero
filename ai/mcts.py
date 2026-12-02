@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import random
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Generic, Protocol
 
 import numpy as np
@@ -56,6 +56,9 @@ class SearchResult(Generic[MoveT]):
     policy: npt.NDArray[np.float32]
     # 탐색이 정한 둘 수. Gumbel 이 정하고, PUCT 는 `None` 이라 `select_move` 가 방문 수로 고른다.
     chosen: MoveT | None = None
+    # 루트 Q: 루트의 평가와 탐색마다 거슬러 올린 가치의 평균. 둘 차례인 쪽 시점이고 -1 과 1
+    # 사이다. 대국 화면의 형세가 쓴다. 정책 타깃과 두는 수에는 쓰지 않는다.
+    value: float = field(kw_only=True)
 
     def select_move(self, temperature: float, rng: random.Random) -> MoveT:
         """탐색이 정한 수가 있으면 그 수다. 없으면 방문 수의 `1 / temperature` 제곱에 비례해 고른다.
@@ -129,7 +132,7 @@ class MCTS(Generic[PositionT, MoveT]):
     def search_steps(self, position: PositionT) -> Steps[SearchResult[MoveT]]:
         """`search` 를 평가마다 멈추는 작업으로 (`ai.batched`). 신경망을 직접 부르지 않는다."""
         root: _Node[PositionT, MoveT] = _Node(position)
-        yield from self._expand(root)
+        root_value = yield from self._expand(root)
         if root.terminal_value is not None:
             raise ValueError("끝난 국면은 탐색할 수 없다")
         # 루트를 평가한 것도 방문이다. 0 이면 첫 선택이 사전 확률을 보지 못한다.
@@ -138,7 +141,7 @@ class MCTS(Generic[PositionT, MoveT]):
             self._add_noise(root, self._root_noise)
         for _ in range(self._simulations):
             yield from self._simulate(root)
-        return self._result(root)
+        return self._result(root, root_value)
 
     def _simulate(self, root: _Node[PositionT, MoveT]) -> Steps[None]:
         """루트에서 PUCT 로 내려가 새 국면 하나(또는 끝난 국면)에 닿고 그 가치를 거슬러 올린다."""
@@ -204,12 +207,14 @@ class MCTS(Generic[PositionT, MoveT]):
             node.value_sum += value
             node.visits += 1
 
-    def _result(self, root: _Node[PositionT, MoveT]) -> SearchResult[MoveT]:
+    def _result(self, root: _Node[PositionT, MoveT], root_value: float) -> SearchResult[MoveT]:
         visits = tuple(0 if child is None else child.visits for child in root.children)
         policy = np.zeros(self._game.action_space_size, dtype=np.float32)
         indices = canonical_action_indices(self._game, root.position, root.moves)
         policy[indices] = np.asarray(visits, dtype=np.float32) / sum(visits)
-        return SearchResult(root.moves, visits, policy)
+        # 루트의 `value_sum` 은 루트로 오는 수를 둔 쪽(상대) 시점이고 루트 평가를 담지 않는다.
+        value = (root_value - root.value_sum) / root.visits
+        return SearchResult(root.moves, visits, policy, value=value)
 
 
 class MCTSAI(Generic[PositionT, MoveT]):

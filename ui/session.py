@@ -65,7 +65,7 @@ class PlaySession:
         outcome = self.outcome
         if outcome is None:
             return "solving"
-        return "solved" if outcome.winner is self._human else "failed"
+        return "solved" if outcome.winner is self.human else "failed"
 
     @property
     def human_moves(self) -> int:
@@ -73,7 +73,8 @@ class PlaySession:
         return (self.position.ply - self._start_ply + 1) // 2
 
     @property
-    def _human(self) -> Player | None:
+    def human(self) -> Player | None:
+        """상대가 있으면 사람의 선후, 사람끼리면 `None` 이다."""
         return None if self._opponent_player is None else self._opponent_player.opponent
 
     @property

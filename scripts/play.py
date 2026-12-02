@@ -3,9 +3,10 @@
 uv run python -m scripts.play
 
 `levels/<게임>.json`(`scripts.make_levels` 가 만든다)이 있으면 그 판에서 Elo 난이도를 고를 수
-있다. 없으면 상대는 랜덤 AI 하나다. `puzzles/nano-gungi.json`(`scripts.make_puzzles`)과 풀이가
-있으면 나노 군의에서 묘수풀이를 고를 수 있다. 난이도 단계가 있는 판에서는 사람 차례에 가장 강한
-신경망의 추천수를 확률로 볼 수 있다.
+있다. 미니 군의의 목록에는 탐색 AI 도 Elo 순으로 끼어 있다. 없으면 상대는 랜덤 AI 하나다.
+`puzzles/nano-gungi.json`(`scripts.make_puzzles`)과 풀이가 있으면 나노 군의에서 묘수풀이를 고를 수
+있다. 난이도 단계가 있는 판에서는 가장 강한 신경망이 사람 차례에 추천수를 확률로 보여 주고, 양쪽
+차례 모두 형세(둘 차례인 쪽의 루트 Q 를 사람 쪽에서 (Q + 1) / 2 로)를 판 아래 막대로 보여 준다.
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ def level_options(directory: Path) -> dict[str, list[tuple[str, OpponentFactory]
         levels = load_levels(path)
         setup = SETUPS[levels.game]
         options: list[tuple[str, OpponentFactory]] = [("Elo 0", random_opponent)]
+        # 단계 파일은 점수 순이다 (`scripts.make_levels`).
         for level in levels.levels:
             options.append((level_name(level), opponent_factory(setup, level)))
         offered[variant] = options
@@ -60,7 +62,8 @@ def level_options(directory: Path) -> dict[str, list[tuple[str, OpponentFactory]
 
 
 def advisors(directory: Path) -> dict[str, Advisor]:
-    """난이도 단계의 가장 강한 신경망으로 판마다의 AI 추천수. 단계 파일이 없는 판은 빠진다."""
+    """난이도 단계의 가장 강한 신경망으로 판마다의 AI 추천수와 형세. 단계 파일이 없는 판은
+    빠진다."""
     found = {
         variant: path
         for variant, game in LEVEL_GAMES.items()

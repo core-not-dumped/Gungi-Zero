@@ -210,7 +210,8 @@ class ReferenceGumbelSearch(Generic[PositionT, MoveT]):
         indices = canonical_action_indices(self._game, root.position, root.moves)
         policy[indices] = _reference_softmax(root.logits + sigma)
         visits = tuple(int(count) for count in root.child_visits)
-        return SearchResult(root.moves, visits, policy, chosen=root.moves[chosen])
+        # 루트 Q 는 이 기준 구현 뒤에 더해 비교하지 않는다.
+        return SearchResult(root.moves, visits, policy, chosen=root.moves[chosen], value=0.0)
 
 
 def _reference_best_considered(

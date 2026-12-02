@@ -35,6 +35,7 @@ from tests.test_mcts import (
     FavouringNetwork,
     Puzzle,
     position_of,
+    root_value_cases,
     second_to_move,
 )
 
@@ -191,6 +192,26 @@ def test_it_plays_the_winning_move(puzzle: Puzzle, simulations: int) -> None:
     assert game.render_move(result.chosen) == puzzle.answer
     # 자가 대국과 평가는 temperature 와 상관없이 탐색이 고른 수를 둔다.
     assert result.select_move(1.0, random.Random(0)) is result.chosen
+
+
+# 이기는 수가 하나뿐인 판은 뺀다. Sequential Halving 은 지는 수에도 방문을 나눠 방문의 평균이
+# 이기는 수의 가치보다 낮다(mctx 의 `summary().value` 와 같다).
+@pytest.mark.parametrize("case", range(2))
+def test_the_root_value_is_seen_from_the_side_to_move(case: int) -> None:
+    game, position, sign = root_value_cases()[case]
+    value = search_for(game, 200).search(position).value
+
+    assert -1.0 <= value <= 1.0
+    assert value * sign > 0.5
+
+
+def test_the_root_value_is_defined_as_in_puct() -> None:
+    """탐색 1번: 루트 평가 v 와 자식의 -v 의 평균이라 0 이다 (`tests.test_mcts` 와 같은 정의)."""
+    game = TicTacToe()
+    network = ConstantNetwork(game, 0.5)
+    result = search_for(game, 1, network=network).search(game.initial_position())
+
+    assert result.value == pytest.approx(0.0)
 
 
 def test_the_chosen_move_is_among_the_most_visited() -> None:

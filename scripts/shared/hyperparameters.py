@@ -156,8 +156,15 @@ ELO_PRIOR_DRAWS = 1.0
 
 # 대국 화면의 난이도 단계(`scripts.make_levels`). 맨 위 단계는 완벽한 상대(풀이가 있는 게임),
 # 없으면 가장 강한 세대다. 그 아래 단계의 목표 점수와 허용 오차. 맨 위보다 `LEVEL_TOP_MARGIN`
-# 이상 낮게 깎는다.
+# 이상 낮게 깎는다. `LEVEL_TARGETS` 는 나노 군의의 목표다(2026-11-29).
 LEVEL_TARGETS = (600.0, 700.0, 800.0, 900.0)
+# 나노 밖의 게임은 `LEVEL_FIRST_TARGET` 부터 `LEVEL_TARGET_STEP` 간격이고, 마지막 목표와 맨 위
+# 사이가 간격의 1.5배보다 크면 하나 더 더한다(`scripts.shared.levels.stepped_targets`). 미니의
+# 맨 위는 Elo 약 1610 이라 간격 100 이면 단계가 열 개를 넘는다 — 소유자가 200 으로 정했다
+# (2026-12-02, `.scratch/mini-training/issues/04`).
+LEVEL_FIXED_TARGETS = {"nano-gungi": LEVEL_TARGETS}
+LEVEL_FIRST_TARGET = 600.0
+LEVEL_TARGET_STEP = 200.0
 LEVEL_TOLERANCE = 20.0
 LEVEL_TOP_MARGIN = 20.0
 # 아래 단계는 기반 세대를 `LEVEL_BASE_SIMULATIONS` 번 탐색하게 하고, 어떤 확률로 1위 수 대신

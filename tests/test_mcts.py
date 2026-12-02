@@ -166,6 +166,77 @@ def test_the_visit_distribution_is_in_the_canonical_frame() -> None:
     assert not result.policy[~game.legal_action_mask(game.canonical(position))].any()
 
 
+# 둘 차례인 쪽(후수)이 이기는 판과 지는 판. 루트 Q 의 부호를 본다.
+TICTACTOE_SECOND_WINS = """
+     a   b   c
+ 3   ▲   ▲   .
+ 2   ▽   ▽   .
+ 1   ▲   .   .
+차례: ▽   ply: 5
+"""
+# ▲ 가 b3 와 a2 를 함께 노린다. ▽ 는 하나만 막는다.
+TICTACTOE_SECOND_LOSES = """
+     a   b   c
+ 3   ▲   .   ▲
+ 2   .   ▽   .
+ 1   ▲   .   ▽
+차례: ▽   ply: 5
+"""
+
+
+# 선수가 어느 수를 두어도 이긴다(c3·a1 은 바로, c1 은 한 수 뒤에).
+TICTACTOE_FIRST_WINS_ANYWAY = """
+     a   b   c
+ 3   ▲   ▲   .
+ 2   ▲   ▽   ▽
+ 1   .   ▽   .
+차례: ▲   ply: 6
+"""
+
+
+def root_value_cases() -> list[tuple[Any, Any, float]]:
+    """(게임, 국면, 루트 Q 의 부호). 선수 차례·후수 차례가 다 있다. 앞의 둘은 어느 수를 두어도
+    결과가 같은 판이고, 뒤의 둘은 이기는 수가 하나뿐인 판이다."""
+    game, first_wins = position_of(TICTACTOE_WIN_IN_ONE)
+    return [
+        (game, game.parse(TICTACTOE_FIRST_WINS_ANYWAY), 1.0),
+        (game, game.parse(TICTACTOE_SECOND_LOSES), -1.0),
+        (game, first_wins, 1.0),
+        (game, game.parse(TICTACTOE_SECOND_WINS), 1.0),
+    ]
+
+
+@pytest.mark.parametrize("case", range(4))
+def test_the_root_value_is_seen_from_the_side_to_move(case: int) -> None:
+    game, position, sign = root_value_cases()[case]
+    value = mcts_for(game, simulations=200).search(position).value
+
+    assert -1.0 <= value <= 1.0
+    assert value * sign > 0.5
+
+
+def test_the_root_value_averages_the_root_evaluation_and_the_simulations() -> None:
+    """탐색 1번: 루트 평가 v 와, 자식 평가 v 를 둔 쪽 시점으로 바꾼 -v 의 평균이라 0 이다.
+    루트 평가를 빼면 -v, 부호를 거꾸로 하면 v 다."""
+    game = TicTacToe()
+    network = ConstantValueNetwork(game, 0.5)
+    result = MCTS(game, network, simulations=1).search(game.initial_position())
+
+    assert result.value == pytest.approx(0.0)
+
+
+class ConstantValueNetwork(UniformNetwork):
+    """균등 정책, 모든 판의 가치가 `value` 다."""
+
+    def __init__(self, game: Game, value: float) -> None:
+        super().__init__(game.tensor_shape, game.action_space_size)
+        self._value = value
+
+    def __call__(self, boards: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        logits, values = super().__call__(boards)
+        return logits, values + self._value
+
+
 class FavouringNetwork(UniformNetwork):
     """정규형 행동 인덱스 하나만 크게 선호한다."""
 
@@ -258,7 +329,9 @@ def test_without_root_noise_the_seed_changes_nothing() -> None:
 def result_with_visits(*visits: int) -> SearchResult:
     game = TicTacToe()
     moves = game.legal_moves(game.initial_position())[: len(visits)]
-    return SearchResult(moves, visits, np.zeros(game.action_space_size, dtype=np.float32))
+    return SearchResult(
+        moves, visits, np.zeros(game.action_space_size, dtype=np.float32), value=0.0
+    )
 
 
 def chosen_counts(result: SearchResult, temperature: float, draws: int = 4000) -> list[int]:

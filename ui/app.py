@@ -1,11 +1,12 @@
 """pygame 대국 화면. 설정 화면과 대국 화면을 그리고, 입력을 `PlaySession` 에 넘긴다.
 
-게임 변형, 사람이 아닌 상대, 묘수풀이는 밖에서 받는다 (`scripts/play.py`).
+게임 변형, 사람이 아닌 상대, 묘수풀이, AI 추천수는 밖에서 받는다 (`scripts/play.py`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
 
@@ -17,8 +18,9 @@ from ui.session import Opponent, PlaySession
 
 # (게임, 시드) 를 받아 새 대국의 상대를 만든다.
 OpponentFactory = Callable[[Gungi, int], Opponent]
-# 국면의 AI 추천수: (수, 확률)이고 확률이 큰 것부터다.
-Advisor = Callable[[GungiPosition], Sequence[tuple[GungiMove, float]]]
+# 국면의 AI 추천수와 형세: ((수, 확률)들, 루트 Q). 확률이 큰 수부터이고 루트 Q 는 둘 차례인 쪽
+# 시점의 기대 결과(-1 과 1 사이)다.
+Advisor = Callable[[GungiPosition], tuple[Sequence[tuple[GungiMove, float]], float]]
 # 보여 주는 추천수의 수와, 1위가 아니면 보여 주는 최소 확률. 거의 안 본 수는 빼야 읽힌다.
 ADVICE_MOVES = 3
 ADVICE_MIN_SHARE = 0.01
@@ -36,6 +38,10 @@ PANEL_LEFT = 590
 LOG_TOP = 270
 LOG_LINE = 24
 LOG_LINES = (WINDOW_SIZE[1] - LOG_TOP - 10) // LOG_LINE
+# 판 아래의 형세 막대.
+STANDING_TOP = 590
+STANDING_WIDTH = 300
+STANDING_HEIGHT = 18
 
 # 한자와 ▲▽ 를 가진 글꼴. 앞에서부터 설치된 것을 쓴다.
 FONT_NAMES = "malgungothic,applesdgothicneo,notosanscjkkr,notosanscjk,nanumgothic,microsoftyahei"
@@ -50,6 +56,9 @@ TARGET = (40, 130, 70)
 # 추천수 순위마다의 색과 표시. 1위부터다.
 ADVICE_COLORS = ((40, 90, 220), (200, 90, 20), (140, 50, 170))
 RANK_MARKS = ("①", "②", "③")
+# 형세 막대의 사람 쪽과 상대 쪽.
+STANDING_MINE = (236, 214, 160)
+STANDING_THEIRS = (96, 70, 40)
 BUTTON = (84, 76, 66)
 BUTTON_SELECTED = (166, 112, 48)
 # 주인별 (말 바탕, 말 글자).
@@ -84,6 +93,16 @@ class PuzzleBook:
 
 
 @dataclass(frozen=True)
+class _Evaluation:
+    """한 대국의 한 국면에 대해 추천수를 물은 결과(`Advisor`)."""
+
+    session: PlaySession
+    position: GungiPosition
+    ranked: tuple[tuple[GungiMove, float], ...]
+    value: float
+
+
+@dataclass(frozen=True)
 class Button:
     label: str
     rect: pygame.Rect
@@ -102,6 +121,7 @@ class App:
         levels: Mapping[str, Sequence[tuple[str, OpponentFactory]]] | None = None,
         puzzles: Mapping[str, PuzzleBook] | None = None,
         advisors: Mapping[str, Advisor] | None = None,
+        background: Executor | None = None,
     ) -> None:
         """`variants` 는 (이름, 게임) 목록이고 첫 번째가 기본이다.
 
@@ -111,7 +131,9 @@ class App:
         `puzzles` 는 변형 이름마다의 묘수풀이다. 있는 변형에서는 상대로 "묘수풀이" 를 고를 수
         있고, 상대는 대국과 같은 난이도 목록에서 고른다.
 
-        `advisors` 는 변형 이름마다의 AI 추천수다. 있는 변형에서는 사람 차례에 추천수를 볼 수 있다.
+        `advisors` 는 변형 이름마다의 AI 추천수다. 있는 변형에서는 사람 차례에 추천수를 볼 수 있고,
+        양쪽 차례 모두 형세를 막대로 본다. 추천수는 국면이 바뀔 때마다 `background`(기본은 스레드
+        하나)에서 물어 화면이 멈추지 않는다.
         """
         self._variants = tuple(variants)
         self._default_opponent = (opponent_name, make_opponent)
@@ -126,8 +148,15 @@ class App:
         self._tier = 0
         self._puzzle = 0
         self._advisors = dict(advisors or {})
+        self._background = background
+        if self._background is None and self._advisors:
+            self._background = ThreadPoolExecutor(1, thread_name_prefix="advisor")
+        self._asking: tuple[PlaySession, Future[_Evaluation]] | None = None
+        """`background` 에서 묻고 있는 (대국, 결과)."""
+        self._evaluation: _Evaluation | None = None
+        """마지막으로 받은 추천수. 국면이 바뀌어도 새 결과가 올 때까지 남는다."""
         self._advice: tuple[GungiPosition, tuple[tuple[GungiMove, float], ...]] | None = None
-        """마지막으로 물은 (국면, 추천수). 국면이 바뀌면 보이지 않는다."""
+        """사람이 추천수를 본 (국면, 보이는 추천수). 국면이 바뀌면 보이지 않는다."""
         self._session_puzzle: tuple[int, int] | None = None
         """지금 두는 묘수풀이의 (급수, 번호)."""
         self._human = Player.FIRST
@@ -217,7 +246,8 @@ class App:
         return self.session.log[max(end - LOG_LINES, 0) : end]
 
     def tick(self, now_ms: int) -> None:
-        """상대의 차례가 되고 `OPPONENT_DELAY_MS` 가 지나면 상대가 둔다."""
+        """형세를 갱신하고, 상대의 차례가 되고 `OPPONENT_DELAY_MS` 가 지나면 상대가 둔다."""
+        self._refresh_evaluation()
         if self.session is None or not self.session.opponent_to_move:
             self._opponent_due = None
         elif self._opponent_due is None:
@@ -267,6 +297,60 @@ class App:
         elif tier + 1 < len(book.tiers) and book.tiers[tier + 1][1]:
             self._start_puzzle(book, tier + 1, 0)
 
+    def close(self) -> None:
+        """묻고 있는 추천수를 버리고 `background` 를 닫는다."""
+        if self._background is not None:
+            self._background.shutdown(wait=False, cancel_futures=True)
+
+    # 추천수와 형세
+
+    def _advisor(self) -> Advisor | None:
+        return self._advisors.get(self._variants[self._variant][0])
+
+    def _refresh_evaluation(self, *, wait: bool = False) -> None:
+        """끝난 물음을 받아 두고, 지금 국면의 추천수가 없으면 묻는다. `wait` 면 지금 국면의 결과가
+        올 때까지 기다린다. 한 번에 하나만 묻는다 — 빨리 두면 지나간 국면은 건너뛴다."""
+        while True:
+            if self._asking is not None:
+                session, future = self._asking
+                if not (wait or future.done()):
+                    return
+                self._asking = None
+                if session is self.session:
+                    self._evaluation = future.result()
+            session = self.session
+            advisor = self._advisor()
+            if session is None or advisor is None or session.outcome is not None:
+                return
+            evaluation = self._evaluation
+            if (
+                evaluation is not None
+                and evaluation.session is session
+                and evaluation.position == session.position
+            ):
+                return
+            assert self._background is not None
+            # 바로 끝났거나 기다리면 다음 바퀴에서 받는다.
+            future = self._background.submit(_evaluate, advisor, session, session.position)
+            self._asking = (session, future)
+
+    @property
+    def standing(self) -> float | None:
+        """형세: 사람 쪽(사람끼리면 선수 쪽)에서 본 기대 결과를 0(짐)과 1(이김) 사이로. 루트 Q 를
+        (Q + 1) / 2 로 바꾼다. 끝난 대국은 결과이고, 추천수가 없으면 `None` 이다."""
+        session = self.session
+        if session is None or self._advisor() is None:
+            return None
+        side = session.human or Player.FIRST
+        outcome = session.outcome
+        if outcome is not None:
+            return 0.5 if outcome.winner is None else float(outcome.winner is side)
+        evaluation = self._evaluation
+        if evaluation is None or evaluation.session is not session:
+            return None
+        value = evaluation.value if evaluation.position.player is side else -evaluation.value
+        return (value + 1) / 2
+
     @property
     def advice(self) -> tuple[tuple[GungiMove, float], ...]:
         """지금 국면에 대해 물은 AI 추천수. 묻지 않았거나 국면이 바뀌었으면 비어 있다."""
@@ -288,7 +372,7 @@ class App:
         session = self.session
         return (
             session is not None
-            and self._variants[self._variant][0] in self._advisors
+            and self._advisor() is not None
             and session.outcome is None
             and not session.opponent_to_move
             and session.choosing is None
@@ -297,11 +381,12 @@ class App:
     def _ask_advice(self) -> None:
         if self.session is None or not self._can_ask_advice():
             return
-        advisor = self._advisors[self._variants[self._variant][0]]
+        self._refresh_evaluation(wait=True)
+        assert self._evaluation is not None
         position = self.session.position
-        ranked = list(advisor(position))
-        shown = ranked[:1] + [pair for pair in ranked[1:] if pair[1] >= ADVICE_MIN_SHARE]
-        self._advice = (position, tuple(shown[:ADVICE_MOVES]))
+        ranked = self._evaluation.ranked
+        shown = ranked[:1] + tuple(pair for pair in ranked[1:] if pair[1] >= ADVICE_MIN_SHARE)
+        self._advice = (position, shown[:ADVICE_MOVES])
 
     def _back_to_setup(self) -> None:
         self.session = None
@@ -458,6 +543,7 @@ class App:
             self._draw_setup(surface)
         else:
             self._draw_board(surface, self.session)
+            self._draw_standing(surface, self.session)
             self._draw_panel(surface, self.session)
         for button in self.buttons():
             color = BUTTON_SELECTED if button.selected else BUTTON
@@ -529,6 +615,23 @@ class App:
             name = geometry.row_name(row)
             y = self.square_rect(geometry.square(0, row)).centery
             self._write(surface, name, 20, TEXT, center=(BOARD_LEFT - 22, y))
+
+    def _draw_standing(self, surface: pygame.Surface, session: PlaySession) -> None:
+        """판 아래에 형세 막대: 왼쪽부터 사람 쪽 몫을 채운다."""
+        standing = self.standing
+        if standing is None:
+            return
+        whose = "나" if session.human is not None else PLAYER_NAMES[Player.FIRST]
+        self._write(surface, "형세", 20, TEXT, midleft=(BOARD_LEFT, STANDING_TOP))
+        bar = pygame.Rect(0, 0, STANDING_WIDTH, STANDING_HEIGHT)
+        bar.midleft = (BOARD_LEFT + 50, STANDING_TOP)
+        pygame.draw.rect(surface, STANDING_THEIRS, bar)
+        mine = bar.copy()
+        mine.width = round(bar.width * standing)
+        pygame.draw.rect(surface, STANDING_MINE, mine)
+        pygame.draw.rect(surface, CELL_BORDER, bar, 1)
+        label = f"{whose} {standing:.0%}"
+        self._write(surface, label, 18, TEXT, midleft=(bar.right + 12, STANDING_TOP))
 
     def _draw_tower(self, surface: pygame.Surface, tower: TowerView, cell: pygame.Rect) -> None:
         """위 말을 크게 위에, 아래 말을 작게 그 밑에 그린다."""
@@ -608,6 +711,11 @@ class App:
         surface.blit(image, image.get_rect(**anchor))
 
 
+def _evaluate(advisor: Advisor, session: PlaySession, position: GungiPosition) -> _Evaluation:
+    ranked, value = advisor(position)
+    return _Evaluation(session, position, tuple(ranked), value)
+
+
 def run(app: App) -> None:
     """창을 열고 닫힐 때까지 돈다."""
     pygame.init()
@@ -630,4 +738,5 @@ def run(app: App) -> None:
             pygame.display.flip()
             clock.tick(FRAMES_PER_SECOND)
     finally:
+        app.close()
         pygame.quit()

@@ -1,10 +1,15 @@
 """대국 화면의 조립. 창을 열지 않는다 — 클릭은 좌표로 넣고 그리기는 메모리 표면에 한다."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import Executor, Future
+from pathlib import Path
+from typing import Any
 
 import pygame
 import pytest
+import torch
 
+from ai.resnet import ResNet
 from games.base import Player
 from games.mini_gungi import Gungi
 from scripts.play import OPPONENT_NAME, VARIANTS, random_opponent
@@ -308,10 +313,23 @@ PUZZLE_BOARDS = (
 )
 
 
-def advise(position) -> list:
-    """가짜 추천수: 합법수 앞의 셋에 50·30·20%."""
+# 가짜 추천수가 내는 루트 Q(둘 차례인 쪽 시점).
+ADVICE_VALUE = 0.6
+
+
+def advise(position) -> tuple[list, float]:
+    """가짜 추천수: 합법수 앞의 셋에 50·30·20%. 둘 차례인 쪽이 늘 조금 낫다고 본다."""
     moves = VARIANTS[0][1].legal_moves(position)[:3]
-    return list(zip(moves, (0.5, 0.3, 0.2), strict=False))
+    return list(zip(moves, (0.5, 0.3, 0.2), strict=False)), ADVICE_VALUE
+
+
+class Immediately(Executor):
+    """맡긴 일을 그 자리에서 한다. 형세를 기다리지 않고 본다."""
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future:
+        future: Future = Future()
+        future.set_result(fn(*args, **kwargs))
+        return future
 
 
 def puzzle_app(chosen: list[str] | None = None) -> App:
@@ -386,7 +404,13 @@ def test_a_wrong_move_keeps_the_puzzle_going_and_it_can_be_retried() -> None:
 
 
 def advised_app() -> App:
-    return App(VARIANTS, OPPONENT_NAME, random_opponent, advisors={VARIANTS[0][0]: advise})
+    return App(
+        VARIANTS,
+        OPPONENT_NAME,
+        random_opponent,
+        advisors={VARIANTS[0][0]: advise},
+        background=Immediately(),
+    )
 
 
 def test_ai_advice_is_shown_on_the_persons_turn_until_a_move_is_played() -> None:
@@ -397,7 +421,7 @@ def test_ai_advice_is_shown_on_the_persons_turn_until_a_move_is_played() -> None
 
     press(app, "AI 추천수")
     assert [share for _, share in app.advice] == [0.5, 0.3, 0.2]
-    assert list(app.advice) == advise(position)
+    assert list(app.advice) == advise(position)[0]
     draw(app)
 
     move = app.advice[0][0]
@@ -489,9 +513,9 @@ def test_the_advice_names_the_piece_to_move() -> None:
 
 
 def test_advice_leaves_out_moves_the_ai_hardly_looked_at() -> None:
-    def lopsided(position) -> list:
+    def lopsided(position) -> tuple[list, float]:
         moves = VARIANTS[0][1].legal_moves(position)[:3]
-        return list(zip(moves, (0.985, 0.01, 0.005), strict=False))
+        return list(zip(moves, (0.985, 0.01, 0.005), strict=False)), 0.0
 
     app = App(VARIANTS, OPPONENT_NAME, random_opponent, advisors={VARIANTS[0][0]: lopsided})
     press(app, "대국 시작")
@@ -499,3 +523,163 @@ def test_advice_leaves_out_moves_the_ai_hardly_looked_at() -> None:
 
     assert [share for _, share in app.advice] == [0.985, 0.01]
     draw(app)
+
+
+def play_first_advice(app: App) -> None:
+    assert app.session is not None
+    move = advise(app.session.position)[0][0][0]
+    app.click(app.square_rect(move.source).center)
+    app.click(app.square_rect(move.target).center)
+    if app.session.choosing is not None:
+        press(app, "잡기")
+
+
+@pytest.mark.parametrize("human", ["▲ 선수", "▽ 후수"])
+def test_the_standing_is_updated_on_both_turns_from_the_persons_side(human: str) -> None:
+    app = advised_app()
+    press(app, human)
+    press(app, "대국 시작")
+    assert app.session is not None
+    person_to_move = human == "▲ 선수"
+    if not person_to_move:
+        wait_for_opponent(app)
+
+    app.tick(0)
+    # 사람 차례: 둘 차례인 쪽(사람)의 Q 0.6 은 형세 (0.6 + 1) / 2.
+    assert app.standing == pytest.approx(0.8)
+    draw(app)
+
+    play_first_advice(app)
+    assert app.session.opponent_to_move
+    app.tick(0)
+    # AI 차례: 둘 차례인 쪽(AI)이 0.6 이라 사람 쪽에서는 -0.6.
+    assert app.standing == pytest.approx(0.2)
+    draw(app)
+
+
+def test_between_two_people_the_standing_is_seen_from_the_first_player() -> None:
+    app = advised_app()
+    press(app, "사람")
+    press(app, "대국 시작")
+    app.tick(0)
+    assert app.standing == pytest.approx(0.8)
+
+    play_first_advice(app)
+    app.tick(0)
+    assert app.standing == pytest.approx(0.2)
+
+
+def test_without_an_advisor_there_is_no_standing() -> None:
+    app = new_app()
+    press(app, "대국 시작")
+    app.tick(0)
+    assert app.standing is None
+    draw(app)
+
+
+def test_the_standing_waits_for_the_search_and_keeps_the_last_one_meanwhile() -> None:
+    class Later(Executor):
+        def __init__(self) -> None:
+            self.waiting: list[tuple[Future, Callable[[], Any]]] = []
+
+        def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future:
+            future: Future = Future()
+            self.waiting.append((future, lambda: fn(*args, **kwargs)))
+            return future
+
+        def finish(self) -> None:
+            for future, work in self.waiting:
+                future.set_result(work())
+            self.waiting.clear()
+
+    later = Later()
+    app = App(
+        VARIANTS,
+        OPPONENT_NAME,
+        random_opponent,
+        advisors={VARIANTS[0][0]: advise},
+        background=later,
+    )
+    press(app, "대국 시작")
+    app.tick(0)
+    assert app.standing is None
+    later.finish()
+    app.tick(0)
+    assert app.standing == pytest.approx(0.8)
+
+    play_first_advice(app)
+    app.tick(0)
+    # 새 국면의 탐색이 끝나기 전에는 앞의 형세를 그대로 보인다.
+    assert app.standing == pytest.approx(0.8)
+    assert len(later.waiting) == 1
+    later.finish()
+    app.tick(0)
+    assert app.standing == pytest.approx(0.2)
+
+
+def test_a_finished_game_shows_its_result_as_the_standing() -> None:
+    app = App(
+        VARIANTS,
+        OPPONENT_NAME,
+        random_opponent,
+        None,
+        {
+            VARIANTS[0][0]: PuzzleBook(
+                (("초급", (Puzzle(VARIANTS[0][1].parse(PUZZLE_BOARDS[0]), 1),)),)
+            )
+        },
+        {VARIANTS[0][0]: advise},
+        background=Immediately(),
+    )
+    start_puzzle(app)
+    click_square(app, "a3")
+    click_square(app, "b4")
+    if app.session is not None and app.session.choosing is not None:
+        press(app, "잡기")
+    assert app.result_text() == "성공!"
+    app.tick(0)
+
+    assert app.standing == 1.0
+    draw(app)
+
+
+# 후수(사람) 차례이고 ▽大 로 ▲帥 를 잡으면 이긴다.
+SECOND_WINS_IN_ONE = """\
+     a       b       c
+ 4   .      ▽帥      .
+ 3   .       .       .
+ 2  ▽大      .       .
+ 1   .      ▲帥      .
+차례: ▽   ply: 5
+"""
+
+
+def test_with_a_winning_move_the_standing_leans_to_the_person(tmp_path: Path) -> None:
+    from scripts.shared.levels import Level, LevelSet, advisor
+    from scripts.shared.setups import SETUPS
+
+    setup = SETUPS["nano-gungi"]
+    torch.manual_seed(0)
+    network = ResNet(setup.game.tensor_shape, setup.game.action_space_size, setup.network)
+    path = tmp_path / "generation-0001.pt"
+    torch.save(network.state_dict(), path)
+    levels = LevelSet("nano-gungi", (Level(300, "network", str(path), 2),))
+    advise_with_search = advisor(setup, levels, simulations=100)
+    assert advise_with_search is not None
+    game = VARIANTS[0][1]
+    book = PuzzleBook((("초급", (Puzzle(game.parse(SECOND_WINS_IN_ONE), 1),)),))
+    app = App(
+        VARIANTS,
+        OPPONENT_NAME,
+        random_opponent,
+        None,
+        {VARIANTS[0][0]: book},
+        {VARIANTS[0][0]: advise_with_search},
+        background=Immediately(),
+    )
+    start_puzzle(app)
+    assert app.session is not None and app.session.human is Player.SECOND
+    app.tick(0)
+
+    standing = app.standing
+    assert standing is not None and standing > 0.75
