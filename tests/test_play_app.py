@@ -1,5 +1,8 @@
 """대국 화면의 조립. 창을 열지 않는다 — 클릭은 좌표로 넣고 그리기는 메모리 표면에 한다."""
 
+import threading
+import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import Executor, Future
 from pathlib import Path
@@ -317,10 +320,15 @@ PUZZLE_BOARDS = (
 ADVICE_VALUE = 0.6
 
 
-def advise(position) -> tuple[list, float]:
+def advice_of(position) -> tuple[list, float]:
     """가짜 추천수: 합법수 앞의 셋에 50·30·20%. 둘 차례인 쪽이 늘 조금 낫다고 본다."""
     moves = VARIANTS[0][1].legal_moves(position)[:3]
     return list(zip(moves, (0.5, 0.3, 0.2), strict=False)), ADVICE_VALUE
+
+
+def advise(position) -> Iterator[tuple[list, float]]:
+    """한 단계만 내는 가짜 추천수."""
+    yield advice_of(position)
 
 
 class Immediately(Executor):
@@ -421,7 +429,7 @@ def test_ai_advice_is_shown_on_the_persons_turn_until_a_move_is_played() -> None
 
     press(app, "AI 추천수")
     assert [share for _, share in app.advice] == [0.5, 0.3, 0.2]
-    assert list(app.advice) == advise(position)[0]
+    assert list(app.advice) == advice_of(position)[0]
     draw(app)
 
     move = app.advice[0][0]
@@ -513,9 +521,9 @@ def test_the_advice_names_the_piece_to_move() -> None:
 
 
 def test_advice_leaves_out_moves_the_ai_hardly_looked_at() -> None:
-    def lopsided(position) -> tuple[list, float]:
+    def lopsided(position) -> Iterator[tuple[list, float]]:
         moves = VARIANTS[0][1].legal_moves(position)[:3]
-        return list(zip(moves, (0.985, 0.01, 0.005), strict=False)), 0.0
+        yield list(zip(moves, (0.985, 0.01, 0.005), strict=False)), 0.0
 
     app = App(VARIANTS, OPPONENT_NAME, random_opponent, advisors={VARIANTS[0][0]: lopsided})
     press(app, "대국 시작")
@@ -527,7 +535,7 @@ def test_advice_leaves_out_moves_the_ai_hardly_looked_at() -> None:
 
 def play_first_advice(app: App) -> None:
     assert app.session is not None
-    move = advise(app.session.position)[0][0][0]
+    move = advice_of(app.session.position)[0][0][0]
     app.click(app.square_rect(move.source).center)
     app.click(app.square_rect(move.target).center)
     if app.session.choosing is not None:
@@ -664,7 +672,7 @@ def test_with_a_winning_move_the_standing_leans_to_the_person(tmp_path: Path) ->
     path = tmp_path / "generation-0001.pt"
     torch.save(network.state_dict(), path)
     levels = LevelSet("nano-gungi", (Level(300, "network", str(path), 2),))
-    advise_with_search = advisor(setup, levels, simulations=100)
+    advise_with_search = advisor(setup, levels, simulations=100, every=25)
     assert advise_with_search is not None
     game = VARIANTS[0][1]
     book = PuzzleBook((("초급", (Puzzle(game.parse(SECOND_WINS_IN_ONE), 1),)),))
@@ -695,3 +703,60 @@ def test_the_standing_bar_names_its_two_ends() -> None:
     press(app, "사람")
     press(app, "대국 시작")
     assert app.standing_ends() == ("▲", "▽")
+
+
+def wait_until(app: App, condition: Callable[[], bool], seconds: float = 10.0) -> None:
+    """`tick` 하며 `condition` 이 참이 될 때까지 기다린다. 추천수는 스레드에서 돈다."""
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "기다린 것이 오지 않았다"
+        app.tick(0)
+        time.sleep(0.01)
+
+
+def test_the_advice_is_refined_while_the_search_goes_on() -> None:
+    release = threading.Event()
+
+    def stepwise(position) -> Iterator[tuple[list, float]]:
+        first, second = VARIANTS[0][1].legal_moves(position)[:2]
+        yield [(first, 0.6), (second, 0.4)], 0.1
+        release.wait(10)
+        yield [(second, 0.7), (first, 0.3)], 0.5
+
+    app = App(VARIANTS, OPPONENT_NAME, random_opponent, advisors={VARIANTS[0][0]: stepwise})
+    try:
+        press(app, "대국 시작")
+        press(app, "AI 추천수")
+        # 처음에는 대충 본 결과를 보이고, 다음 단계가 오면 바꾼다.
+        wait_until(app, lambda: [share for _, share in app.advice] == [0.6, 0.4])
+        assert app.standing == pytest.approx(0.55)
+        release.set()
+        wait_until(app, lambda: [share for _, share in app.advice] == [0.7, 0.3])
+        assert app.standing == pytest.approx(0.75)
+    finally:
+        release.set()
+        app.close()
+
+
+def test_a_new_position_stops_refining_the_old_one() -> None:
+    stages: Counter[int] = Counter()
+
+    def endless(position) -> Iterator[tuple[list, float]]:
+        while True:
+            stages[position.ply] += 1
+            yield advice_of(position)
+            time.sleep(0.01)
+
+    app = App(VARIANTS, OPPONENT_NAME, random_opponent, advisors={VARIANTS[0][0]: endless})
+    try:
+        press(app, "사람")
+        press(app, "대국 시작")
+        wait_until(app, lambda: stages[0] >= 2)
+        play_first_advice(app)
+        # 앞 국면을 멈추고 새 국면을 다듬는다.
+        wait_until(app, lambda: stages[1] >= 2)
+        stopped = stages[0]
+        time.sleep(0.1)
+        assert stages[0] == stopped
+    finally:
+        app.close()

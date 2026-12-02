@@ -258,6 +258,20 @@ class Gungi:
             for piece in position.engine_position.board[square]
         )
 
+    def piece_moves(self, position: GungiPosition, square: int) -> tuple[GungiMove, ...]:
+        """`square` 칸의 맨 위 말이 그 주인의 차례라면 두는 수. 화면이 상대 말의 갈 칸을 보이는
+        데 쓰며 `Game` 에는 없다. 상대 말은 판만 같고 차례가 상대인 국면에서 구한다 — 경로가
+        없어 반복과 수 제한은 보지 않는다. 빈 칸이면 비어 있다."""
+        engine_position = position.engine_position
+        tower = engine_position.board[square]
+        if not tower:
+            return ()
+        owner = tower[-1].owner
+        if owner is not engine_position.side:
+            engine_position = Position(board=engine_position.board, side=owner, ply=0)
+        moves = self._engine.legal_moves(engine_position)
+        return tuple(move for move in moves if move.source == square)
+
     def legal_moves(self, position: GungiPosition) -> tuple[GungiMove, ...]:
         return self._engine.legal_moves(position.engine_position)
 

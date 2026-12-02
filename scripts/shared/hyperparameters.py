@@ -181,8 +181,11 @@ LEVEL_PROBABILITIES = (0.25, 0.5, 0.75, 1.0)
 LEVEL_REFINE_ROUNDS = 4
 # 맨 위 단계의 점수를 재는 상대의 저장 순번. 랜덤 AI 와 가장 강한 세대도 함께 둔다.
 LEVEL_OPPONENTS = (1, 5)
-# 대국 화면의 AI 추천수(`scripts.shared.levels.advisor`)의 탐색 횟수. CPU 에서 한 번에 1초 안쪽.
-ADVICE_SIMULATIONS = 200
+# 대국 화면의 AI 추천수와 형세(`scripts.shared.levels.advisor`)의 탐색 횟수와, 화면에 중간 결과를
+# 보내는 간격. 트리 하나를 키우며 간격마다 보여 처음에는 대충, 갈수록 정확하다. 국면이 바뀌면 다음
+# 간격에서 멈춘다(소유자 요청, 2026-12-02).
+ADVICE_SIMULATIONS = 800
+ADVICE_EVERY = 20
 
 NANO_GUNGI_NETWORK = ResNetConfig(blocks=4, channels=64)
 # 자가 대국과 학습의 값은 Optuna study `nano-optuna`(`scripts.optimize`, 계산량 4M, 학습 시드 0)의

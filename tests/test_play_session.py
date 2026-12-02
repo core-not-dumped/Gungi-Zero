@@ -273,3 +273,50 @@ def test_in_a_puzzle_the_person_is_the_side_to_move() -> None:
 
     with pytest.raises(ValueError):
         PlaySession(GAME, never, Player.FIRST, GAME.parse(MARSHAL_IN_REACH), puzzle=True)
+
+
+# 상대 말 보기: 상대 차례라면 그 말이 갈 수 있는 칸을 내 말과 따로 보여 준다.
+
+
+def peek_targets(session: PlaySession) -> set[str]:
+    return {GAME.render_move(GungiMove(target, target))[:2] for target in session.peek_targets}
+
+
+def test_the_opponents_piece_shows_where_it_could_go_on_its_turn() -> None:
+    session = session_at(FACE_TO_FACE)
+    click(session, "c3")
+
+    assert session.peeked == square("c3")
+    assert session.selected is None
+    assert session.targets == frozenset()
+    # ▽ 차례라면 c3 의 ▽兵 이 두는 수의 도착 칸이다(c2 의 ▲兵 잡기·쌓기 포함).
+    second = GAME.parse(FACE_TO_FACE.replace("차례: ▲", "차례: ▽"))
+    expected = {m.target for m in GAME.legal_moves(second) if m.source == square("c3")}
+    assert session.peek_targets == frozenset(expected)
+    assert "c2" in peek_targets(session)
+    assert session.position == GAME.parse(FACE_TO_FACE)
+
+
+def test_an_own_piece_or_an_empty_square_ends_the_peek() -> None:
+    session = session_at(FACE_TO_FACE)
+    click(session, "c3", "c2")
+    assert session.peeked is None
+    assert session.selected == square("c2")
+
+    click(session, "c3", "b3")
+    assert session.peeked is None
+    assert session.peek_targets == frozenset()
+
+
+def test_clicking_the_peeked_piece_again_ends_the_peek() -> None:
+    session = session_at(FACE_TO_FACE)
+    click(session, "c3", "c3")
+    assert session.peeked is None
+
+
+def test_a_selected_piece_still_captures_the_opponents_piece() -> None:
+    # 고른 내 말의 도착 칸에 있는 상대 말을 누르면 보기가 아니라 수다.
+    session = session_at(MARSHAL_IN_REACH)
+    click(session, "a3", "b4")
+    assert session.peeked is None
+    assert session.outcome is not None

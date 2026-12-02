@@ -3,6 +3,7 @@
 import random
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
@@ -306,6 +307,55 @@ def test_it_refuses_a_canonical_position() -> None:
 def test_it_refuses_to_search_without_simulations() -> None:
     with pytest.raises(ValueError):
         mcts_for(TicTacToe(), simulations=0)
+
+
+# 중간 결과를 내는 탐색 (대국 화면의 추천수).
+
+
+def test_the_progress_reports_every_so_many_simulations() -> None:
+    game, position = second_to_move()
+    snapshots = list(mcts_for(game, simulations=50).search_progress(position, every=20))
+
+    # 20·40번째와 마지막(50번째). 트리 하나를 키우므로 방문 수가 쌓인다.
+    assert [sum(snapshot.visits) for snapshot in snapshots] == [20, 40, 50]
+    for earlier, later in pairwise(snapshots):
+        assert all(a <= b for a, b in zip(earlier.visits, later.visits, strict=True))
+
+
+@pytest.mark.parametrize("noise", [None, RootNoise(alpha=0.3)])
+def test_the_last_progress_is_the_result_of_the_search(noise: RootNoise | None) -> None:
+    game, position = second_to_move()
+    network = UniformNetwork(game.tensor_shape, game.action_space_size)
+
+    def search() -> MCTS:
+        return MCTS(game, network, simulations=60, root_noise=noise, seed=3)
+
+    *_, last = search().search_progress(position, every=7)
+    whole = search().search(position)
+
+    assert last.moves == whole.moves
+    assert last.visits == whole.visits
+    assert np.array_equal(last.policy, whole.policy)
+    assert last.value == whole.value
+
+
+def test_the_progress_needs_a_positive_interval() -> None:
+    game = TicTacToe()
+    with pytest.raises(ValueError):
+        next(mcts_for(game, simulations=10).search_progress(game.initial_position(), every=0))
+
+
+def test_the_progress_refuses_a_finished_position() -> None:
+    game = TicTacToe()
+    position = game.parse("""
+     a   b   c
+ 3   ▲   ▲   ▲
+ 2   ▽   ▽   .
+ 1   .   .   .
+차례: ▽   ply: 5
+""")
+    with pytest.raises(ValueError):
+        next(mcts_for(game, simulations=10).search_progress(position, every=5))
 
 
 def noisy_search(seed: int, noise: RootNoise | None) -> SearchResult:

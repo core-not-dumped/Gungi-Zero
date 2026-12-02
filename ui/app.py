@@ -5,7 +5,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
@@ -18,9 +19,9 @@ from ui.session import Opponent, PlaySession
 
 # (게임, 시드) 를 받아 새 대국의 상대를 만든다.
 OpponentFactory = Callable[[Gungi, int], Opponent]
-# 국면의 AI 추천수와 형세: ((수, 확률)들, 루트 Q). 확률이 큰 수부터이고 루트 Q 는 둘 차례인 쪽
-# 시점의 기대 결과(-1 과 1 사이)다.
-Advisor = Callable[[GungiPosition], tuple[Sequence[tuple[GungiMove, float]], float]]
+# 국면의 AI 추천수와 형세를 탐색을 늘려 가며 단계마다 낸다: ((수, 확률)들, 루트 Q). 확률이 큰
+# 수부터이고 루트 Q 는 둘 차례인 쪽 시점의 기대 결과(-1 과 1 사이)다.
+Advisor = Callable[[GungiPosition], Iterator[tuple[Sequence[tuple[GungiMove, float]], float]]]
 # 보여 주는 추천수의 수와, 1위가 아니면 보여 주는 최소 확률. 거의 안 본 수는 빼야 읽힌다.
 ADVICE_MOVES = 3
 ADVICE_MIN_SHARE = 0.01
@@ -53,6 +54,9 @@ CELL_BORDER = (96, 70, 40)
 SELECTED = (250, 222, 90)
 CHOOSING = (240, 140, 60)
 TARGET = (40, 130, 70)
+# 상대 말 보기: 누른 상대 말의 칸과 그 말이 갈 수 있는 칸. 내 말(노랑·초록)과 가르려고 붉다.
+PEEKED = (226, 150, 138)
+PEEK_TARGET = (176, 40, 40)
 # 추천수 순위마다의 색과 표시. 1위부터다.
 ADVICE_COLORS = ((40, 90, 220), (200, 90, 20), (140, 50, 170))
 RANK_MARKS = ("①", "②", "③")
@@ -100,6 +104,16 @@ class _Evaluation:
     position: GungiPosition
     ranked: tuple[tuple[GungiMove, float], ...]
     value: float
+
+
+@dataclass(frozen=True)
+class _Asking:
+    """`background` 에서 다듬고 있는 한 국면의 추천수. `stop` 이 서면 다음 단계에서 멈춘다."""
+
+    session: PlaySession
+    position: GungiPosition
+    future: Future[None]
+    stop: threading.Event
 
 
 @dataclass(frozen=True)
@@ -151,12 +165,14 @@ class App:
         self._background = background
         if self._background is None and self._advisors:
             self._background = ThreadPoolExecutor(1, thread_name_prefix="advisor")
-        self._asking: tuple[PlaySession, Future[_Evaluation]] | None = None
-        """`background` 에서 묻고 있는 (대국, 결과)."""
+        self._asking: _Asking | None = None
+        self._asked: tuple[PlaySession, GungiPosition] | None = None
+        """마지막으로 추천수를 묻기 시작한 (대국, 국면). 같은 국면은 다시 묻지 않는다."""
         self._evaluation: _Evaluation | None = None
-        """마지막으로 받은 추천수. 국면이 바뀌어도 새 결과가 올 때까지 남는다."""
-        self._advice: tuple[GungiPosition, tuple[tuple[GungiMove, float], ...]] | None = None
-        """사람이 추천수를 본 (국면, 보이는 추천수). 국면이 바뀌면 보이지 않는다."""
+        """마지막으로 받은 단계의 추천수. `background` 가 단계마다 바꾸고, 국면이 바뀌어도 새
+        결과가 올 때까지 남는다."""
+        self._advice_asked: GungiPosition | None = None
+        """사람이 추천수를 본 국면. 국면이 바뀌면 보이지 않는다."""
         self._session_puzzle: tuple[int, int] | None = None
         """지금 두는 묘수풀이의 (급수, 번호)."""
         self._human = Player.FIRST
@@ -299,6 +315,8 @@ class App:
 
     def close(self) -> None:
         """묻고 있는 추천수를 버리고 `background` 를 닫는다."""
+        if self._asking is not None:
+            self._asking.stop.set()
         if self._background is not None:
             self._background.shutdown(wait=False, cancel_futures=True)
 
@@ -307,32 +325,40 @@ class App:
     def _advisor(self) -> Advisor | None:
         return self._advisors.get(self._variants[self._variant][0])
 
-    def _refresh_evaluation(self, *, wait: bool = False) -> None:
-        """끝난 물음을 받아 두고, 지금 국면의 추천수가 없으면 묻는다. `wait` 면 지금 국면의 결과가
-        올 때까지 기다린다. 한 번에 하나만 묻는다 — 빨리 두면 지나간 국면은 건너뛴다."""
-        while True:
-            if self._asking is not None:
-                session, future = self._asking
-                if not (wait or future.done()):
-                    return
-                self._asking = None
-                if session is self.session:
-                    self._evaluation = future.result()
-            session = self.session
-            advisor = self._advisor()
-            if session is None or advisor is None or session.outcome is not None:
+    def _refresh_evaluation(self) -> None:
+        """지금 국면의 추천수를 아직 묻지 않았으면 묻는다. 한 번에 한 국면만 다듬는다 — 국면이
+        바뀌면 다듬던 것을 다음 단계에서 멈추게 하고, 멈춘 뒤에 새 국면을 묻는다."""
+        session = self.session
+        asking = self._asking
+        if asking is not None:
+            if not asking.future.done():
+                current = (
+                    asking.session is session
+                    and session is not None
+                    and asking.position == session.position
+                )
+                if not current:
+                    asking.stop.set()
                 return
-            evaluation = self._evaluation
-            if (
-                evaluation is not None
-                and evaluation.session is session
-                and evaluation.position == session.position
-            ):
-                return
-            assert self._background is not None
-            # 바로 끝났거나 기다리면 다음 바퀴에서 받는다.
-            future = self._background.submit(_evaluate, advisor, session, session.position)
-            self._asking = (session, future)
+            self._asking = None
+            # 탐색에서 난 예외를 여기서 올린다.
+            asking.future.result()
+        advisor = self._advisor()
+        if session is None or advisor is None or session.outcome is not None:
+            return
+        position = session.position
+        asked = self._asked
+        if asked is not None and asked[0] is session and asked[1] == position:
+            return
+        assert self._background is not None
+        stop = threading.Event()
+        future = self._background.submit(_evaluate, advisor, session, position, stop, self._receive)
+        self._asking = _Asking(session, position, future, stop)
+        self._asked = (session, position)
+
+    def _receive(self, evaluation: _Evaluation) -> None:
+        """`background` 가 단계마다 부른다."""
+        self._evaluation = evaluation
 
     @property
     def standing(self) -> float | None:
@@ -353,11 +379,21 @@ class App:
 
     @property
     def advice(self) -> tuple[tuple[GungiMove, float], ...]:
-        """지금 국면에 대해 물은 AI 추천수. 묻지 않았거나 국면이 바뀌었으면 비어 있다."""
-        if self.session is None or self._advice is None:
+        """지금 국면에 대해 물은 AI 추천수. 탐색이 단계를 마칠 때마다 다듬어진다. 묻지 않았거나
+        국면이 바뀌었거나 첫 단계가 아직 오지 않았으면 비어 있다."""
+        session = self.session
+        evaluation = self._evaluation
+        if (
+            session is None
+            or evaluation is None
+            or self._advice_asked != session.position
+            or evaluation.session is not session
+            or evaluation.position != session.position
+        ):
             return ()
-        position, moves = self._advice
-        return moves if position == self.session.position else ()
+        ranked = evaluation.ranked
+        shown = ranked[:1] + tuple(pair for pair in ranked[1:] if pair[1] >= ADVICE_MIN_SHARE)
+        return shown[:ADVICE_MOVES]
 
     def advice_piece(self, move: GungiMove) -> str:
         """추천수의 도착 칸에 적는, 옮길 말: 출발 칸 이름과 맨 위 말. 쌓는 수면 `^` 를 붙인다."""
@@ -381,12 +417,8 @@ class App:
     def _ask_advice(self) -> None:
         if self.session is None or not self._can_ask_advice():
             return
-        self._refresh_evaluation(wait=True)
-        assert self._evaluation is not None
-        position = self.session.position
-        ranked = self._evaluation.ranked
-        shown = ranked[:1] + tuple(pair for pair in ranked[1:] if pair[1] >= ADVICE_MIN_SHARE)
-        self._advice = (position, shown[:ADVICE_MOVES])
+        self._refresh_evaluation()
+        self._advice_asked = self.session.position
 
     def _back_to_setup(self) -> None:
         self.session = None
@@ -574,6 +606,7 @@ class App:
     def _draw_board(self, surface: pygame.Surface, session: PlaySession) -> None:
         geometry = session.game.geometry
         targets = session.targets
+        peek_targets = session.peek_targets
         for square in range(geometry.square_count):
             rect = self.square_rect(square)
             color = CELL
@@ -581,14 +614,17 @@ class App:
                 color = CHOOSING
             elif square == session.selected:
                 color = SELECTED
+            elif square == session.peeked:
+                color = PEEKED
             pygame.draw.rect(surface, color, rect)
             pygame.draw.rect(surface, CELL_BORDER, rect, 1)
             tower = session.game.tower(session.position, square)
             self._draw_tower(surface, tower, rect)
-            if square in targets:
-                pygame.draw.rect(surface, TARGET, rect.inflate(-6, -6), 4, border_radius=8)
+            mark = TARGET if square in targets else PEEK_TARGET if square in peek_targets else None
+            if mark is not None:
+                pygame.draw.rect(surface, mark, rect.inflate(-6, -6), 4, border_radius=8)
                 if not tower:
-                    pygame.draw.circle(surface, TARGET, rect.center, rect.width // 8)
+                    pygame.draw.circle(surface, mark, rect.center, rect.width // 8)
 
         # 추천수: 순위마다 색을 달리해 출발 칸에 테두리, 도착 칸에 순위·옮길 말·확률을 적는다.
         # 같은 칸이 여럿에 걸리면 높은 순위의 것만 그린다.
@@ -719,9 +755,18 @@ class App:
         surface.blit(image, image.get_rect(**anchor))
 
 
-def _evaluate(advisor: Advisor, session: PlaySession, position: GungiPosition) -> _Evaluation:
-    ranked, value = advisor(position)
-    return _Evaluation(session, position, tuple(ranked), value)
+def _evaluate(
+    advisor: Advisor,
+    session: PlaySession,
+    position: GungiPosition,
+    stop: threading.Event,
+    receive: Callable[[_Evaluation], None],
+) -> None:
+    """`background` 에서 돈다. 단계마다 결과를 넘기고, `stop` 이 서면 다음 단계를 하지 않는다."""
+    for ranked, value in advisor(position):
+        receive(_Evaluation(session, position, tuple(ranked), value))
+        if stop.is_set():
+            return
 
 
 def run(app: App) -> None:

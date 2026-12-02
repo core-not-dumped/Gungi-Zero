@@ -9,15 +9,21 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal
 
+from ai.checkpoint import load_network
+from ai.mcts import MCTS
 from eval.elo import PairScore
 from eval.perfect import PerfectAI
-from scripts.shared.players import checkpoint_player, checkpoint_search, runner_up_player
+from scripts.shared.players import (
+    checkpoint_player,
+    checkpoint_search,
+    runner_up_player,
+)
 from scripts.shared.setups import GameSetup
 from scripts.shared.solution import load_solution_once
 
@@ -209,21 +215,25 @@ def opponent_factory(
 
 
 def advisor(
-    setup: GameSetup, levels: LevelSet, *, simulations: int, device: str = "cpu"
-) -> Callable[[Any], tuple[list[tuple[Any, float]], float]] | None:
+    setup: GameSetup, levels: LevelSet, *, simulations: int, every: int, device: str = "cpu"
+) -> Callable[[Any], Iterator[tuple[list[tuple[Any, float]], float]]] | None:
     """대국 화면의 AI 추천수와 형세: 점수가 가장 높은 신경망 단계의 가중치로 `simulations` 번
-    PUCT 로 탐색해 방문 비율이 큰 수부터의 `(수, 비율)` 과 루트 Q(둘 차례인 쪽 시점)를 낸다.
-    신경망 단계가 없으면 `None` 이다."""
+    PUCT 탐색하며, 트리 하나를 키우는 동안 `every` 번마다 방문 비율이 큰 수부터의
+    `(수, 비율)` 과 루트 Q(둘 차례인 쪽 시점)를 낸다 (`ai.mcts.MCTS.search_progress`). 처음에는
+    대충, 갈수록 정확하다. 신경망 단계가 없으면 `None` 이다."""
     networks = [level for level in levels.levels if level.kind == "network"]
     if not networks:
         return None
     best = max(networks, key=lambda level: level.rating)
-    search = checkpoint_search(setup, Path(best.path), simulations=simulations, device=device)
+    network = load_network(setup.game, Path(best.path)).to(device).eval()
+    search = MCTS(setup.game, network, simulations=simulations, device=device)
 
-    def advise(position: Any) -> tuple[list[tuple[Any, float]], float]:
-        result = search(position)
-        total = sum(result.visits)
-        ranked = sorted(zip(result.moves, result.visits, strict=True), key=lambda pair: -pair[1])
-        return [(move, visits / total) for move, visits in ranked], result.value
+    def advise(position: Any) -> Iterator[tuple[list[tuple[Any, float]], float]]:
+        for result in search.search_progress(position, every):
+            total = sum(result.visits)
+            ranked = sorted(
+                zip(result.moves, result.visits, strict=True), key=lambda pair: -pair[1]
+            )
+            yield [(move, visits / total) for move, visits in ranked], result.value
 
     return advise

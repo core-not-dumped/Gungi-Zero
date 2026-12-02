@@ -258,20 +258,26 @@ def test_the_advisor_ranks_the_moves_of_the_strongest_network(tmp_path: Path) ->
     strong = Level(300, "network", str(path), 2, 0.0)
     levels = LevelSet("nano-gungi", (weak, strong, Level(400, "perfect", "s.pickle")))
 
-    advise = advisor(SETUP, levels, simulations=8)
+    advise = advisor(SETUP, levels, simulations=8, every=4)
     assert advise is not None
-    ranked, value = advise(game.initial_position())
+    # 트리 하나를 키우며 4번마다 다듬은 추천수와 형세를 낸다.
+    stages = list(advise(game.initial_position()))
+    assert len(stages) == 2
+    # 첫 단계는 4번 탐색이다.
+    assert all((share * 4).is_integer() for _, share in stages[0][0])
 
-    # 형세: 둘 차례인 쪽 시점의 루트 Q.
-    assert -1.0 <= value <= 1.0
-
-    shares = [share for _, share in ranked]
-    assert shares == sorted(shares, reverse=True)
-    assert sum(shares) == pytest.approx(1.0)
-    assert {move for move, _ in ranked} == set(game.legal_moves(game.initial_position()))
+    for ranked, value in stages:
+        # 형세: 둘 차례인 쪽 시점의 루트 Q.
+        assert -1.0 <= value <= 1.0
+        shares = [share for _, share in ranked]
+        assert shares == sorted(shares, reverse=True)
+        assert sum(shares) == pytest.approx(1.0)
+    # 마지막 단계는 8번 탐색이라 방문 비율이 8분의 몇이다.
+    assert all((share * 8).is_integer() for _, share in stages[-1][0])
+    assert {move for move, _ in stages[-1][0]} == set(game.legal_moves(game.initial_position()))
 
 
 def test_without_a_network_level_there_is_no_advisor() -> None:
     levels = LevelSet("nano-gungi", (Level(400, "perfect", "s.pickle"),))
 
-    assert advisor(SETUP, levels, simulations=8) is None
+    assert advisor(SETUP, levels, simulations=8, every=4) is None

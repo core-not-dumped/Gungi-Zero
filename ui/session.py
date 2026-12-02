@@ -38,6 +38,8 @@ class PlaySession:
         self.selected: int | None = None
         self.choosing: int | None = None
         """잡기와 쌓기 중에 골라야 하는 도착 칸. 고를 것이 없으면 `None` 이다."""
+        self.peeked: int | None = None
+        """갈 칸을 보려고 누른 상대 말(지금 둘 차례가 아닌 쪽)의 칸. 없으면 `None` 이다."""
         self._opponent = opponent
         self._opponent_player = opponent_player
         self._puzzle = puzzle
@@ -86,6 +88,20 @@ class PlaySession:
             if move.source == self.selected
         )
 
+    @property
+    def peek_targets(self) -> frozenset[int]:
+        """누른 상대 말이 그쪽 차례라면 갈 수 있는 칸 (`Gungi.piece_moves`)."""
+        if self.peeked is None:
+            return frozenset()
+        return frozenset(move.target for move in self.game.piece_moves(self.position, self.peeked))
+
+    def _is_opponents_piece(self, square: int | None) -> bool:
+        """`square` 의 맨 위 말이 지금 둘 차례가 아닌 쪽의 것인가."""
+        if square is None:
+            return False
+        tower = self.game.tower(self.position, square)
+        return bool(tower) and tower[-1][0] is not self.position.player
+
     def click(self, square: int | None) -> None:
         """사람이 칸을 눌렀다. 판 밖이면 `None` 이다."""
         if self.opponent_to_move:
@@ -100,7 +116,11 @@ class PlaySession:
         elif candidates:
             self._play(candidates[0])
         elif square != self.selected and any(move.source == square for move in moves):
+            self._release()
             self.selected = square
+        elif square != self.peeked and self._is_opponents_piece(square):
+            self._release()
+            self.peeked = square
         else:
             self._release()
 
@@ -125,3 +145,4 @@ class PlaySession:
     def _release(self) -> None:
         self.selected = None
         self.choosing = None
+        self.peeked = None

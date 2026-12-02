@@ -624,3 +624,22 @@ def test_a_position_with_a_long_path_survives_pickling() -> None:
     assert restored == position
     assert restored.ply == 2000
     assert restored.engine_position.earlier_occurrences == 500
+
+
+def test_piece_moves_are_the_moves_of_that_piece_on_its_owners_turn() -> None:
+    game = Gungi(MINI_GUNGI)
+    first = game.parse(SPEC_BOARD)
+    second = game.parse(SPEC_BOARD.replace("차례: ▲", "차례: ▽"))
+    for name in ("c4", "b5", "d5"):
+        source = game.parse_move(f"{name}-{name}").source
+        theirs = tuple(move for move in game.legal_moves(second) if move.source == source)
+        assert theirs
+        assert game.piece_moves(first, source) == theirs
+    # 내 말은 지금의 합법수 그대로다.
+    own = game.parse_move("c2-c2").source
+    assert game.piece_moves(first, own) == tuple(
+        move for move in game.legal_moves(first) if move.source == own
+    )
+    # 빈 칸은 수가 없고, 보기만 했을 뿐 국면은 그대로다.
+    assert game.piece_moves(first, game.parse_move("a3-a3").source) == ()
+    assert game.legal_moves(first) == game.legal_moves(game.parse(SPEC_BOARD))

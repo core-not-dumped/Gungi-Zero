@@ -71,14 +71,16 @@ def advisors(directory: Path) -> dict[str, Advisor]:
     }
     if not found:
         return {}
-    from scripts.shared.hyperparameters import ADVICE_SIMULATIONS
+    from scripts.shared.hyperparameters import ADVICE_EVERY, ADVICE_SIMULATIONS
     from scripts.shared.levels import advisor, load_levels
     from scripts.shared.setups import SETUPS
 
     offered: dict[str, Advisor] = {}
     for variant, path in found.items():
         levels = load_levels(path)
-        advise = advisor(SETUPS[levels.game], levels, simulations=ADVICE_SIMULATIONS)
+        advise = advisor(
+            SETUPS[levels.game], levels, simulations=ADVICE_SIMULATIONS, every=ADVICE_EVERY
+        )
         if advise is not None:
             offered[variant] = advise
     return offered

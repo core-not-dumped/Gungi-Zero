@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 import random
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Generic, Protocol
 
@@ -131,6 +131,25 @@ class MCTS(Generic[PositionT, MoveT]):
 
     def search_steps(self, position: PositionT) -> Steps[SearchResult[MoveT]]:
         """`search` 를 평가마다 멈추는 작업으로 (`ai.batched`). 신경망을 직접 부르지 않는다."""
+        root, root_value = yield from self._start(position)
+        for _ in range(self._simulations):
+            yield from self._simulate(root)
+        return self._result(root, root_value)
+
+    def search_progress(self, position: PositionT, every: int) -> Iterator[SearchResult[MoveT]]:
+        """`search` 와 같은 탐색을 하며 `every` 번마다 그때까지의 결과를 낸다. 트리 하나를 키우고,
+        마지막 것은 `search` 의 결과와 같다. 대국 화면이 추천수를 다듬어 가며 보이는 데 쓴다 —
+        그만 받으면 탐색도 거기서 멈춘다."""
+        if every < 1:
+            raise ValueError(f"결과를 내는 간격은 1 이상이다: {every}")
+        root, root_value = run_alone(self._start(position), self._network, self._device)
+        for done in range(1, self._simulations + 1):
+            run_alone(self._simulate(root), self._network, self._device)
+            if done % every == 0 or done == self._simulations:
+                yield self._result(root, root_value)
+
+    def _start(self, position: PositionT) -> Steps[tuple[_Node[PositionT, MoveT], float]]:
+        """루트를 펼치고 (루트, 루트의 평가)를 돌려준다. 끝난 국면이면 `ValueError`."""
         root: _Node[PositionT, MoveT] = _Node(position)
         root_value = yield from self._expand(root)
         if root.terminal_value is not None:
@@ -139,9 +158,7 @@ class MCTS(Generic[PositionT, MoveT]):
         root.visits = 1
         if self._root_noise is not None:
             self._add_noise(root, self._root_noise)
-        for _ in range(self._simulations):
-            yield from self._simulate(root)
-        return self._result(root, root_value)
+        return root, root_value
 
     def _simulate(self, root: _Node[PositionT, MoveT]) -> Steps[None]:
         """루트에서 PUCT 로 내려가 새 국면 하나(또는 끝난 국면)에 닿고 그 가치를 거슬러 올린다."""
