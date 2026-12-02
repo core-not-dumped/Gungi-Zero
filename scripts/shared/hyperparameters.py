@@ -184,7 +184,7 @@ LEVEL_OPPONENTS = (1, 5)
 # 대국 화면의 AI 추천수와 형세(`scripts.shared.levels.advisor`)의 탐색 횟수와, 화면에 중간 결과를
 # 보내는 간격. 트리 하나를 키우며 간격마다 보여 처음에는 대충, 갈수록 정확하다. 국면이 바뀌면 다음
 # 간격에서 멈춘다(소유자 요청, 2026-12-02).
-ADVICE_SIMULATIONS = 800
+ADVICE_SIMULATIONS = 1600
 ADVICE_EVERY = 20
 
 NANO_GUNGI_NETWORK = ResNetConfig(blocks=4, channels=64)
