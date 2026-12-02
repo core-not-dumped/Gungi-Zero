@@ -99,11 +99,14 @@ def test_a_width_below_one_is_refused() -> None:
 
 def assert_same(one, other) -> None:
     assert one.episode == other.episode
+    assert one.simulations == other.simulations
+    assert one.regrets == other.regrets
     for a, b in zip(one.samples, other.samples, strict=True):
         np.testing.assert_array_equal(a.board, b.board)
         np.testing.assert_array_equal(a.legal_mask, b.legal_mask)
         np.testing.assert_array_equal(a.policy, b.policy)
         assert a.value == b.value
+        assert a.move_number == b.move_number
         assert a.short_values == b.short_values
         assert (a.root_value, a.surprise) == (b.root_value, b.surprise)
         assert (a.opponent_policy is None) == (b.opponent_policy is None)

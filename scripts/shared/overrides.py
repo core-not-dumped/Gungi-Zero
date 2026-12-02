@@ -25,6 +25,14 @@ _INTEGERS = (
     "blocks",
     "channels",
     "learning_rate_decay_generations",
+    # 6단계의 자가 대국 방법 (`SelfPlayConfig`, 보관함은 `TrainingConfig`).
+    "simulations_generations",
+    "simulations_start",
+    "simulations_end",
+    "gumbel_exploration_moves",
+    "full_simulations",
+    "fast_simulations",
+    "regret_buffer_size",
 )
 _REALS = (
     "learning_rate",
@@ -35,7 +43,7 @@ _REALS = (
     "initial_start_fraction",
     # Gumbel 자가 대국의 Q 배율. 평가(`EVALUATION_GUMBEL`)는 바꾸지 않는다.
     "c_scale",
-    # 6단계의 학습 방법 (`TrainingConfig`). 0 이면 끈다.
+    # 6단계의 학습 방법. 끄고 켜는 값은 `TrainingConfig` 와 `SelfPlayConfig` 에 적혀 있다.
     "soft_policy_weight",
     "opponent_policy_weight",
     "short_value_weight",
@@ -43,6 +51,10 @@ _REALS = (
     "surprise_fraction",
     "learning_rate_final_fraction",
     "weight_average_decay",
+    "full_search_fraction",
+    "regret_start_fraction",
+    "regret_temperature",
+    "regret_update",
 )
 
 
@@ -67,7 +79,8 @@ def apply_overrides(setup: GameSetup, overrides: Mapping[str, Any]) -> GameSetup
     """`setup` 에서 `overrides` 의 값만 바꾼 설정. 모르는 이름이나 탐색 방식은 `ValueError` 다.
 
     `method` 는 탐색 방식만 바꾸고(`with_method`), 나머지 값은 바꾼 설정 위에 덮어쓴다. Gumbel 에
-    루트 노이즈나 temperature 수를 주면, PUCT 에 `c_scale` 을 주면 `ValueError` 다.
+    루트 노이즈나 temperature 수를 주면, PUCT 에 `c_scale` 이나 Gumbel 에만 쓰는 학습 방법을 주면
+    `ValueError` 다.
     """
     unknown = sorted(set(overrides) - set(OVERRIDABLE))
     if unknown:

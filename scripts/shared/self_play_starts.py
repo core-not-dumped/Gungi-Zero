@@ -83,12 +83,19 @@ def self_play_start(setup: Any) -> Callable[[random.Random], Any] | None:
         return None
     if setup.start_walk_plies is None:
         return mixed_starts(setup.game, initial_fraction=fraction)
+    return random_walk_starts(
+        setup.game,
+        initial_fraction=fraction,
+        plies=setup.start_walk_plies,
+        exclude=excluded_board_keys(setup),
+    )
+
+
+def excluded_board_keys(setup: Any) -> set[Hashable]:
+    """자가 대국을 시작하지 않는 판의 `board_key`: 완료를 판정하는 시험 시작 판(ADR-0010)."""
     # 시작 판 묶음은 게임 설정을 쓰므로 여기서 읽는다.
     from scripts.shared.openings import OPENING_SET_GAMES, TEST_OPENINGS, opening_set
 
-    exclude: set[Hashable] = set()
-    if setup.name in OPENING_SET_GAMES:
-        exclude = {setup.game.board_key(p) for p in opening_set(setup, TEST_OPENINGS)}
-    return random_walk_starts(
-        setup.game, initial_fraction=fraction, plies=setup.start_walk_plies, exclude=exclude
-    )
+    if setup.name not in OPENING_SET_GAMES:
+        return set()
+    return {setup.game.board_key(position) for position in opening_set(setup, TEST_OPENINGS)}

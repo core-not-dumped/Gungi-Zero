@@ -26,13 +26,22 @@ uv run python -m scripts.train --game mini-gungi --method gumbel --generations 2
     --surprise-fraction 0.5 --learning-rate-decay-generations 500 \
     --learning-rate-final-fraction 0.1 --weight-average-decay 0.999 --blocks 6 --channels 96
 
+자가 대국을 바꾸는 방법은 Gumbel 에만 쓴다. 탐색 횟수 늘려 가기(`--simulations-generations`)와 탐색
+크기 나누기(`--full-search-fraction`)는 함께 켤 수 없고, 둘 다 `--simulations` 대신 쓴다.
+
+uv run python -m scripts.train --game mini-gungi --method gumbel --generations 2 --device cuda \
+    --simulations-generations 500 --simulations-start 16 --simulations-end 64 \
+    --gumbel-exploration-moves 8 --regret-start-fraction 0.5
+uv run python -m scripts.train --game mini-gungi --method gumbel --generations 2 --device cuda \
+    --full-search-fraction 0.25 --full-simulations 100 --fast-simulations 20
+
 `--wandb` 가 `disabled`(기본)면 메모리 로거이고, 끝나면 설정 한 줄과 세대마다 한 줄을 JSON 으로
 찍는다. 그 밖에는 세대마다 걸린 초와 함께 바로 찍고 wandb 에도 적는다.
 
 `--resume` 은 끊긴 학습을 `--checkpoint-dir` 의 마지막 저장 세대부터 `--generations` 세대까지
 잇는다. 세대 번호와 wandb step 이 이어지고(같은 run 을 이어 쓰고, 안 되면 새 run 에 같은 step
-부터), 설정이 다르면 멈춘다. 리플레이 버퍼는 저장하지 않아 이어 한 학습은 끊기지 않은 학습과
-가중치가 다를 수 있다 (ADR-0010).
+부터), 설정이 다르면 멈춘다. 리플레이 버퍼와 많이 틀린 국면의 보관함은 저장하지 않아 이어 한 학습은
+끊기지 않은 학습과 가중치가 다를 수 있다 (ADR-0010).
 """
 
 from __future__ import annotations

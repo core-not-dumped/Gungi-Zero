@@ -303,6 +303,10 @@ class GumbelSearch(Generic[PositionT, MoveT]):
             chosen=root.moves[chosen],
             value=value,
             surprise=_divergence(improved, root.logits),
+            move_values=tuple(
+                value_sum / count if count else None
+                for count, value_sum in zip(root.child_visits, root.child_value_sums, strict=True)
+            ),
         )
 
 

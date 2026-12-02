@@ -7,8 +7,9 @@ CUDA 에서는 평가를 기록해 재생한다. 대국마다의 시드와 시�
 대국은 끝나는 대로 다음 대국을 가져가게 나눈다. 긴 대국 하나가 한 작업자를 붙들어도 나머지가
 남은 대국을 둔다.
 
-작업자는 `spawn` 으로 띄운다(Windows 의 유일한 방식). 게임·신경망·설정은 띄울 때 한 번, 가중치는
-세대마다 보낸다. 그래서 게임과 시작 국면, 신경망의 클래스는 pickle 로 보낼 수 있어야 한다.
+작업자는 `spawn` 으로 띄운다(Windows 의 유일한 방식). 게임·신경망·설정은 띄울 때 한 번, 가중치와
+탐색 횟수는 세대마다 보낸다. 그래서 게임과 시작 국면, 신경망의 클래스는 pickle 로 보낼 수 있어야
+한다.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import copy
 import multiprocessing
 import traceback
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from multiprocessing.connection import wait
 from typing import TYPE_CHECKING, Any, Generic
 
@@ -76,8 +77,12 @@ def play_generation(
     config: TrainingConfig,
     games: Iterable[tuple[int, PositionT | None]],
     device: torch.device | str,
+    *,
+    simulations: int | None = None,
 ) -> tuple[list[SelfPlayResult[PositionT, MoveT]], EvaluationStats]:
     """이 프로세스에서 `games` 를 모두 둔다. `network` 는 `device` 에 있고 평가 모드다.
+
+    `simulations` 는 설정의 `simulations` 대신 쓸 이 세대의 탐색 횟수다(M10). 없으면 설정의 값이다.
 
     답 기억과 CUDA graph 는 가중치가 그대로인 이 호출 안에서만 쓴다.
     """
@@ -86,10 +91,13 @@ def play_generation(
         evaluator = GraphedNetwork(evaluator, game.tensor_shape, config.parallel_games, device)
     counted = _Counted(evaluator)
     cache = EvaluationCache(config.evaluation_cache) if config.evaluation_cache else None
+    self_play = config.self_play
+    if simulations is not None:
+        self_play = replace(self_play, simulations=simulations)
     results = play_self_play_episodes(
         game,
         counted,
-        config.self_play,
+        self_play,
         games,
         parallel=config.parallel_games,
         device=device,
@@ -171,10 +179,15 @@ class SelfPlayWorkers(Generic[PositionT, MoveT]):
         self.close()
 
     def play(
-        self, games: Sequence[tuple[int, PositionT | None]]
+        self,
+        games: Sequence[tuple[int, PositionT | None]],
+        *,
+        simulations: int | None = None,
     ) -> tuple[list[SelfPlayResult[PositionT, MoveT]], EvaluationStats]:
         """`network` 의 지금 가중치로 `games` 의 `(시드, 시작 국면)` 마다 한 판씩 둔다. 결과는
-        `games` 의 순서다. 작업자가 예외를 내면 그 예외가, 그냥 끝나면 `RuntimeError` 가 난다.
+        `games` 의 순서다. `simulations` 는 `play_generation` 의 것이다.
+
+        작업자가 예외를 내면 그 예외가, 그냥 끝나면 `RuntimeError` 가 난다.
         예외가 난 뒤에는 다시 부를 수 없다 — 닫는다."""
         if self._closed:
             raise RuntimeError("닫힌 작업자다")
@@ -184,7 +197,12 @@ class SelfPlayWorkers(Generic[PositionT, MoveT]):
                 self._local.load_state_dict(self._network.state_dict())
                 network = self._local
             return play_generation(
-                self._game, network, self._config, games, self._evaluation_device
+                self._game,
+                network,
+                self._config,
+                games,
+                self._evaluation_device,
+                simulations=simulations,
             )
 
         if self._playing:
@@ -192,7 +210,7 @@ class SelfPlayWorkers(Generic[PositionT, MoveT]):
         self._playing = True
         state = _cpu_state(self._network)
         for connection in self._connections:
-            connection.send(state)
+            connection.send((state, simulations))
         for number, (seed, start) in enumerate(games):
             self._tasks.put((number, seed, start))
         for _ in self._connections:
@@ -270,14 +288,18 @@ def _work(
     config: TrainingConfig,
     device: str,
 ) -> None:
-    """작업자 하나. 가중치를 받을 때마다 대국 묶음에서 끝나는 대로 다음 대국을 가져가 둔다."""
+    """작업자 하나. 가중치와 탐색 횟수를 받을 때마다 대국 묶음에서 끝나는 대로 다음 대국을 가져가
+    둔다."""
     torch.set_num_threads(WORKER_THREADS)
     network.to(device).eval()
-    while (state := connection.recv()) is not None:
+    while (message := connection.recv()) is not None:
+        state, simulations = message
         try:
             network.load_state_dict(state)
             numbers: list[int] = []
-            results, stats = play_generation(game, network, config, _pulled(tasks, numbers), device)
+            results, stats = play_generation(
+                game, network, config, _pulled(tasks, numbers), device, simulations=simulations
+            )
             connection.send((list(zip(numbers, results, strict=True)), stats))
         except BaseException as error:
             trace = traceback.format_exc()

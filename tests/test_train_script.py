@@ -11,10 +11,13 @@ from ai.logger import MemoryLogger
 from ai.network import AuxiliaryHeads
 from ai.resnet import ResNetConfig
 from games.mini_gungi import Gungi
-from scripts.shared.setups import SETUPS, GameSetup, gungi_variant
+from scripts.shared.openings import TEST_OPENINGS, opening_set
+from scripts.shared.self_play_starts import excluded_board_keys
+from scripts.shared.setups import SETUPS, GameSetup, gungi_variant, with_method
 from scripts.shared.training import config_hash, run
 from scripts.train import main
 from tests.solver_helpers import SMALL_NANO
+from tests.stub_networks import Everything
 
 
 def small(name: str) -> GameSetup:
@@ -262,7 +265,7 @@ def test_the_command_resumes_with_the_same_overrides(
     assert main([*options, "--generations", "2", "--resume"]) == 0
 
 
-# 6단계의 학습 방법 M1~M7 을 모두 켜는 옵션.
+# 6단계의 학습 방법을 모두 켜는 옵션. M10 과 M12 는 함께 켤 수 없어 따로 둔다.
 METHODS = [
     *("--method", "gumbel"),
     *("--soft-policy-weight", "8"),
@@ -274,14 +277,33 @@ METHODS = [
     *("--learning-rate-decay-generations", "10"),
     *("--learning-rate-final-fraction", "0.1"),
     *("--weight-average-decay", "0.999"),
+    *("--gumbel-exploration-moves", "8"),
+    *("--regret-start-fraction", "0.5"),
+    *("--regret-buffer-size", "50"),
+    *("--regret-temperature", "0.2"),
+    *("--regret-update", "0.4"),
+]
+GROWING = [
+    *("--simulations-generations", "2"),
+    *("--simulations-start", "2"),
+    *("--simulations-end", "4"),
+]
+SPLIT = [
+    *("--full-search-fraction", "0.5"),
+    *("--full-simulations", "6"),
+    *("--fast-simulations", "2"),
 ]
 
 
+@pytest.mark.parametrize("searches", [GROWING, SPLIT], ids=["M10", "M12"])
 def test_the_command_trains_and_resumes_with_every_method(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    searches: list[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setitem(SETUPS, "tictactoe", small("tictactoe"))
-    options = ["--checkpoint-dir", str(tmp_path), *METHODS]
+    options = ["--checkpoint-dir", str(tmp_path), *METHODS, *searches]
 
     assert main(options) == 0
 
@@ -296,6 +318,22 @@ def test_the_command_trains_and_resumes_with_every_method(
     assert training["learning_rate_decay_generations"] == 10
     assert training["learning_rate_final_fraction"] == 0.1
     assert training["weight_average_decay"] == 0.999
+    assert training["regret_start_fraction"] == 0.5
+    assert training["regret_buffer_size"] == 50
+    assert training["regret_temperature"] == 0.2
+    assert training["regret_update"] == 0.4
+    self_play = training["self_play"]
+    assert self_play["gumbel_exploration_moves"] == 8
+    if searches is GROWING:
+        assert self_play["simulations_generations"] == 2
+        assert self_play["simulations_start"] == 2
+        assert self_play["simulations_end"] == 4
+        assert generation["self_play/simulations_mean"] == 2
+    else:
+        assert self_play["full_search_fraction"] == 0.5
+        assert self_play["full_simulations"] == 6
+        assert self_play["fast_simulations"] == 2
+        assert 2 <= generation["self_play/simulations_mean"] <= 6
     assert generation["training/learning_rate"] == training["learning_rate"]
     assert {"loss/soft_policy", "loss/opponent_policy", "loss/short_value_3"} <= generation.keys()
 
@@ -326,6 +364,12 @@ def test_the_command_refuses_to_resume_another_method_value(
         ["--value-mix", "2"],
         ["--short-value-horizons", "3,"],
         ["--short-value-horizons", "0.5"],
+        # PUCT 에는 쓰지 않는다.
+        ["--regret-start-fraction", "0.5"],
+        ["--gumbel-exploration-moves", "8"],
+        GROWING,
+        SPLIT,
+        ["--method", "gumbel", *GROWING, *SPLIT],
     ],
     ids=" ".join,
 )
@@ -337,3 +381,30 @@ def test_the_command_refuses_a_wrong_method_value(
     with pytest.raises(SystemExit):
         main(["--checkpoint-dir", str(tmp_path), *options])
     assert not list(tmp_path.iterdir())
+
+
+def test_the_test_openings_are_kept_out_of_the_buffer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """합성 루트가 시험 시작 판의 `board_key` 를 넘긴다. 모든 국면을 시험 시작 판이라 하면 비어
+    있다."""
+
+    monkeypatch.setattr("scripts.shared.training.excluded_board_keys", lambda setup: Everything())
+    setup = with_method(small("tictactoe"), "gumbel")
+    setup = replace(setup, training=replace(setup.training, regret_start_fraction=0.5))
+    logger = MemoryLogger()
+
+    run(setup, logger=logger, generations=1, checkpoint_dir=tmp_path, seed=3)
+
+    [(_, metrics)] = logger.records
+    assert metrics["regret_buffer/positions"] == 0
+
+
+def test_the_excluded_boards_are_the_test_openings() -> None:
+    mini = SETUPS["mini-gungi"]
+
+    keys = excluded_board_keys(mini)
+
+    assert keys == {mini.game.board_key(p) for p in opening_set(mini, TEST_OPENINGS)}
+    assert len(keys) == 100
+    assert excluded_board_keys(SETUPS["tictactoe"]) == set()

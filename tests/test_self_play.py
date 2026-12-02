@@ -43,9 +43,11 @@ def nano_results() -> tuple[tuple[Gungi, SelfPlayResult], ...]:
 
 
 def steps_of(game: Game, result: SelfPlayResult) -> Iterator[tuple[Any, Any, TrainingSample]]:
-    """대국을 다시 두며 수를 둔 국면, 그 수, 그 학습 샘플을 낸다."""
+    """대국을 다시 두며 수를 둔 국면, 그 수, 그 학습 샘플을 낸다. 수마다 샘플이 있는 대국이다."""
     position = game.initial_position()
-    for move, sample in zip(result.episode.moves, result.samples, strict=True):
+    numbered = zip(result.episode.moves, result.samples, strict=True)
+    for number, (move, sample) in enumerate(numbered):
+        assert sample.move_number == number
         yield position, move, sample
         position = game.apply_move(position, move)
     assert position == result.episode.final_position
@@ -389,3 +391,202 @@ def test_a_sample_holds_no_extras_unless_they_are_asked_for() -> None:
             extras = (sample.opponent_policy, sample.root_value, sample.surprise)
             assert extras == (None, None, None)
             assert sample.short_values == ()
+
+
+# --- 자가 대국을 바꾸는 방법 (M9~M12) ------------------------------------------------------------
+
+
+def test_the_regret_is_the_mean_error_of_the_played_moves_to_the_end() -> None:
+    # 탐색 한 번이라 둔 수의 Q 는 다음 국면의 가치의 부호를 바꾼 것이다.
+    # 0.2, -0.4, 무승부 0 이고 결과는 0: 차이의 제곱은 0.04, 0.16, 0
+    assert drawn_in_three().regrets == pytest.approx([0.2 / 3, 0.08, 0.0])
+    # 선수는 -0.5 로 보고 졌고(0.25) 후수는 1 로 보고 이겼다(0).
+    _, lost = lost_in_two()
+    assert lost.regrets == pytest.approx([0.125, 0.0])
+
+
+def test_the_puct_search_leaves_no_regret() -> None:
+    assert all(result.regrets == () for _, result in nano_results())
+
+
+@pytest.mark.parametrize(
+    ("generation", "simulations"),
+    # 16 + 48 x (세대 - 1) / 8
+    [(1, 16), (2, 22), (5, 40), (8, 58), (9, 64), (10, 64), (1000, 64)],
+)
+def test_the_simulations_grow_by_equal_steps_and_stay(generation: int, simulations: int) -> None:
+    config = SelfPlayConfig(
+        7, gumbel=GUMBEL, simulations_generations=8, simulations_start=16, simulations_end=64
+    )
+
+    assert config.simulations_at(generation) == simulations
+    assert replace(config, simulations_generations=0).simulations_at(generation) == 7
+
+
+# 노이즈가 없어 같은 국면은 시드와 상관없이 같은 탐색이다.
+QUIET = replace(GUMBEL, gumbel_scale=0.0)
+
+
+def test_the_first_gumbel_moves_are_drawn_by_their_visits() -> None:
+    game = Gungi(replace(NANO_GUNGI, move_limit=1))
+    network = UniformNetwork(game.tensor_shape, game.action_space_size)
+    config = SelfPlayConfig(20, gumbel=QUIET, gumbel_exploration_moves=1)
+    result = config.search(game, network, seed=0, device="cpu").search(game.initial_position())
+    count = 1000
+
+    games = [
+        play_self_play_episode(game, network, config, seed=seed).episode for seed in range(count)
+    ]
+
+    played = [episode.moves[0] for episode in games]
+    shares = [played.count(move) / count for move in result.moves]
+    expected = [visits / sum(result.visits) for visits in result.visits]
+    assert shares == pytest.approx(expected, abs=0.05)
+    assert len(set(expected)) > 1
+
+
+def test_after_the_first_gumbel_moves_the_search_decides_again() -> None:
+    game = Gungi(NANO_GUNGI)
+    network = UniformNetwork(game.tensor_shape, game.action_space_size)
+    config = SelfPlayConfig(12, gumbel=QUIET, gumbel_exploration_moves=3)
+    search = config.search(game, network, seed=0, device="cpu")
+    other_moves = 0
+    for seed in range(10):
+        result = play_self_play_episode(game, network, config, seed=seed)
+        for position, move, sample in steps_of(game, result):
+            found = search.search(position)
+            # 정책 타깃은 바꾸지 않는다.
+            np.testing.assert_array_equal(sample.policy, found.policy)
+            if sample.move_number >= 3:
+                assert move == found.chosen
+            else:
+                other_moves += move != found.chosen
+    assert other_moves
+
+
+SPLIT = SelfPlayConfig(
+    7, gumbel=GUMBEL, full_search_fraction=0.5, full_simulations=12, fast_simulations=4
+)
+
+
+def split_games(config: SelfPlayConfig = SPLIT, count: int = 20) -> list[SelfPlayResult]:
+    game = Gungi(NANO_GUNGI)
+    network = UniformNetwork(game.tensor_shape, game.action_space_size)
+    return [
+        play_self_play_episode(game, network, config, seed=seed, extras=ALL_EXTRAS)
+        for seed in range(count)
+    ]
+
+
+def test_only_the_full_searches_leave_samples_and_the_fast_ones_are_quiet() -> None:
+    game = Gungi(NANO_GUNGI)
+    network = UniformNetwork(game.tensor_shape, game.action_space_size)
+    full_moves = fast_moves = 0
+    for seed, result in enumerate(split_games()):
+        # 같은 시드의 큰 탐색은 크게 탐색한 수에서만 노이즈를 뽑는다.
+        full = SelfPlayConfig(12, gumbel=GUMBEL).search(game, network, seed=seed, device="cpu")
+        fast = SelfPlayConfig(4, gumbel=QUIET).search(game, network, seed=None, device="cpu")
+        samples = {sample.move_number: sample for sample in result.samples}
+        assert list(samples) == sorted(samples)
+        position = game.initial_position()
+        for number, move in enumerate(result.episode.moves):
+            sample = samples.get(number)
+            found = (fast if sample is None else full).search(position)
+            assert move == found.chosen
+            if sample is not None:
+                np.testing.assert_array_equal(sample.board, game.encode(position))
+                np.testing.assert_array_equal(sample.policy, found.policy)
+                assert sample.root_value == found.value
+            position = game.apply_move(position, move)
+        fast_here = len(result.episode.moves) - len(samples)
+        assert result.simulations == 12 * len(samples) + 4 * fast_here
+        assert len(result.regrets) == len(result.episode.moves)
+        full_moves += len(samples)
+        fast_moves += fast_here
+    assert full_moves and fast_moves
+
+
+def test_the_share_of_full_searches_is_the_fraction() -> None:
+    results = split_games(replace(SPLIT, full_search_fraction=0.25), 100)
+
+    moves = sum(len(result.episode.moves) for result in results)
+    assert sum(len(result.samples) for result in results) / moves == pytest.approx(0.25, abs=0.04)
+
+
+def test_the_same_moves_are_searched_fully_whatever_the_moves_are() -> None:
+    explored = split_games(replace(SPLIT, gumbel_exploration_moves=6))
+    different = 0
+    for one, other in zip(split_games(), explored, strict=True):
+        shared = min(len(one.episode.moves), len(other.episode.moves))
+        assert [s.move_number for s in one.samples if s.move_number < shared] == [
+            s.move_number for s in other.samples if s.move_number < shared
+        ]
+        different += one.episode.moves != other.episode.moves
+    assert different
+
+
+def test_the_opponent_policy_is_learned_only_when_the_reply_was_searched_fully() -> None:
+    learned = 0
+    skipped = 0
+    for result in split_games():
+        numbers = {sample.move_number for sample in result.samples}
+        for sample in result.samples:
+            has_reply = sample.move_number + 1 in numbers
+            assert (sample.opponent_policy is not None) is has_reply
+            learned += has_reply
+            skipped += not has_reply and sample.move_number + 1 < len(result.episode.moves)
+    assert learned
+    assert skipped
+
+
+def test_the_short_value_uses_the_root_values_of_the_fast_searches_too() -> None:
+    game = Gungi(replace(NANO_GUNGI, move_limit=3))
+    network = ScriptedNetwork(game, 3, [(0.6, None), (-0.2, None), (0.4, None)])
+    config = replace(SPLIT, full_simulations=1, fast_simulations=1)
+    kept = set()
+    for seed in range(20):
+        result = play_self_play_episode(game, network, config, seed=seed, extras=ALL_EXTRAS)
+        if result.episode.outcome is not Outcome.DRAW:
+            continue
+        for sample in result.samples:
+            # 모두 크게 탐색한 대국(`drawn_in_three`)과 같은 값이다.
+            assert sample.short_values[0] == pytest.approx([0.3, -0.2, 0.1][sample.move_number])
+        kept.add(tuple(sample.move_number for sample in result.samples))
+    # 큰 탐색이 한 번도 없는 대국은 샘플이 없다.
+    assert () in kept
+    assert len(kept) > 3
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"simulations_generations": -1},
+        {"simulations_start": 0},
+        {"simulations_start": 65},
+        {"gumbel_exploration_moves": -1},
+        {"full_search_fraction": 0.0},
+        {"full_search_fraction": 1.1},
+        {"fast_simulations": 0},
+        {"fast_simulations": 101},
+        # 둘 다 탐색 횟수를 정한다.
+        {"simulations_generations": 10, "full_search_fraction": 0.5},
+    ],
+    ids=str,
+)
+def test_a_wrong_self_play_method_is_refused(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        SelfPlayConfig(8, gumbel=GUMBEL, **changes)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"simulations_generations": 10},
+        {"gumbel_exploration_moves": 8},
+        {"full_search_fraction": 0.25},
+    ],
+    ids=str,
+)
+def test_the_self_play_methods_need_the_gumbel_search(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="Gumbel"):
+        replace(TICTACTOE_SELF_PLAY, **changes)
