@@ -16,6 +16,7 @@ from games.tictactoe import SIZE, TicTacToe
 from scripts.shared.hyperparameters import (
     GUMBEL,
     MINI_GUNGI_EVALUATION_SIMULATIONS,
+    MINI_GUNGI_GUMBEL_C_SCALE,
     MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION,
     MINI_GUNGI_GUMBEL_START_PLIES,
     MINI_GUNGI_NETWORK,
@@ -58,6 +59,9 @@ GUMBEL_STARTS: dict[str, tuple[float, tuple[int, int]]] = {
     "mini-gungi": (MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION, MINI_GUNGI_GUMBEL_START_PLIES),
 }
 
+# Gumbel 로 바꿀 때 자가 대국의 c_scale 을 `GUMBEL` 과 달리 두는 게임. 평가는 바꾸지 않는다.
+GUMBEL_C_SCALES: dict[str, float] = {"mini-gungi": MINI_GUNGI_GUMBEL_C_SCALE}
+
 # 탐색 방식의 이름 (`CONTEXT.md`). 첫 번째가 기본이다.
 SEARCH_METHODS = ("puct", "gumbel")
 
@@ -68,7 +72,8 @@ def with_method(setup: GameSetup, method: str) -> GameSetup:
     `SETUPS` 의 설정은 모두 PUCT 라 Gumbel 로만 바꾼다. Gumbel 설정을 PUCT 로 돌리면 루트 노이즈와
     temperature 수를 알 수 없어 `ValueError` 다.
 
-    Gumbel 은 PUCT 고유 값(루트 노이즈, temperature 수) 대신 `GUMBEL` 을 쓴다 (ADR-0009).
+    Gumbel 은 PUCT 고유 값(루트 노이즈, temperature 수) 대신 `GUMBEL` 을 쓴다 (ADR-0009). c_scale 은
+    게임마다 다를 수 있다(`GUMBEL_C_SCALES`).
     """
     if method not in SEARCH_METHODS:
         raise ValueError(f"모르는 탐색 방식이다: {method!r}")
@@ -77,7 +82,8 @@ def with_method(setup: GameSetup, method: str) -> GameSetup:
         return setup
     if method == "puct":
         raise ValueError("PUCT 의 루트 노이즈와 temperature 수는 하이퍼파라미터에서 고른다")
-    gumbel = SelfPlayConfig(self_play.simulations, gumbel=GUMBEL)
+    c_scale = GUMBEL_C_SCALES.get(setup.name, GUMBEL.c_scale)
+    gumbel = SelfPlayConfig(self_play.simulations, gumbel=replace(GUMBEL, c_scale=c_scale))
     setup = replace(setup, training=replace(setup.training, self_play=gumbel))
     # temperature 가 없어 드문 국면을 겪지 못하므로 시작 판을 섞는 게임 (ADR-0010).
     if setup.name in GUMBEL_STARTS:

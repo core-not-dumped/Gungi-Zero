@@ -211,3 +211,25 @@ def test_nano_has_no_search_ai(tmp_path: Path) -> None:
         rate.main(
             ["--checkpoint-dir", str(tmp_path), "--search-depths", "1", "--wandb", "disabled"]
         )
+
+
+def test_the_generations_play_with_the_chosen_method(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_generations(tmp_path, (1, 2))
+    run = FakeRun()
+    monkeypatch.setattr(rate, "start_wandb", lambda mode: run)
+    methods: list[str] = []
+    player = rate.checkpoint_player
+
+    def recording(*args: Any, method: str = "puct", **kwargs: Any) -> Any:
+        methods.append(method)
+        return player(*args, method=method, **kwargs)
+
+    monkeypatch.setattr(rate, "checkpoint_player", recording)
+
+    arguments = ["--checkpoint-dir", str(tmp_path), "--device", "cpu", "--openings", "1"]
+    assert rate.main([*arguments, "--simulations", "2", "--method", "gumbel"]) == 0
+
+    assert methods == ["gumbel", "gumbel"]
+    assert run.config["elo"]["method"] == "gumbel"

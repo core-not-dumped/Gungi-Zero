@@ -6,7 +6,7 @@
 
 **결정:** ADR-0010 "상대 패널", "Optuna"
 
-**Status:** ready-for-agent — 코드와 상대 패널이 준비됐다(티켓 01). 이틀 실행은 새 세션에서 한다 (2026-11-30)
+**Status:** done (2026-12-02) — 상위 3개 재확인은 건너뛰었다 (Comments 2026-12-02)
 
 - [x] `scripts.optimize` 에 `--game`. 게임마다 채점·범위·journal(`optuna/mini.journal`)·계산량 기본값이 다르다. 나노 경로는 결과가 바뀌지 않는다(`tests/test_optimize.py`)
 - [x] 미니 범위: lr, 세대당 학습 스텝, 학습 탐색 횟수, 신경망(4×64, 6×64, 6×96). PUCT 면 c_puct·ε. 범위의 근거를 도움말이나 `docs/hyperparameter-search.md` 에 적는다
@@ -15,8 +15,8 @@
 - [x] 스모크 테스트: 탐색 2, 1세대, 시작 판 몇 개, 줄인 패널로 시도 하나가 돌고 점수가 기록된다
 - [x] 이틀 실행(터미널 4개 × 작업자 4개). 다른 학습과 함께 돌리지 않는다 — 터미널과 작업자 수를
   줄였고 약 22시간 반 만에 끝냈다 (Comments 2026-12-01)
-- [ ] 상위 3개 설정을 다른 시드로 다시 돌려 확인하고 하나를 고른다. 시험 시작 판으로 고르지 않는다
-- [ ] 고른 값을 `MINI_GUNGI_*` 에 넣고 바꾼 기록을 남긴다. CLAUDE.md 에 명령을 적는다
+- [x] ~~상위 3개 설정을 다른 시드로 다시 돌려 확인하고 하나를 고른다~~ — 건너뛰고 하루 학습의 두 설정에서 패널 점수로 골랐다. 시험 시작 판으로 고르지 않았다 (Comments 2026-12-02)
+- [x] 고른 값을 `MINI_GUNGI_*` 에 넣고 바꾼 기록을 남긴다. CLAUDE.md 에 명령을 적는다
 
 spec: "Optuna" 18~21.
 
@@ -83,3 +83,10 @@ ADR-0010 에 적었다. 시도가 끝나면(실패 포함) `resume.pt` 도 지�
 4번 창은 자가 대국 작업자 1개). 같은 컴퓨터에서 게임이 함께 돌아 시도의 시간은 고르지 않다.
 
 상위 3개: t030 455.8, t045 454.5, t025 454.2. 다음은 `--game mini-gungi --confirm <번호> --seed 1`.
+
+2026-12-02 (에이전트, 소유자 결정). 상위 3개를 시드 1 로 다시 돌리는 단계는 하지 않았다. 소유자가 t030·t045
+근처의 두 설정(A·B)을 바로 하루 학습했고, 티켓 03 에 미리 적은 규칙(연습 시작 판의 패널 점수)으로 B 를 골랐다
+(459.0 대 460.0). B(탐색 40, 판 200, 버퍼 40, 스텝 250, lr 0.0025, c_scale 0.4, 시작 비율 0.24, 4x64)를
+`MINI_GUNGI_*` 와 `MINI_GUNGI_GUMBEL_C_SCALE` 에 넣었다(`scripts/shared/hyperparameters.py` 의 바꾼 기록).
+Gumbel 자가 대국의 c_scale 을 게임마다 둘 수 있게 `scripts.shared.setups.GUMBEL_C_SCALES` 를 더했다. 명령은
+CLAUDE.md 에 이미 있다(`scripts.optimize --game mini-gungi`). 결과는 `docs/mini-training-report.md` 3·4절.

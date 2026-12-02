@@ -203,3 +203,58 @@ def test_the_command_trains_with_the_chosen_method(
 
     config = json.loads(capsys.readouterr().out.splitlines()[0])
     assert config["training"]["self_play"]["gumbel"] is not None
+
+
+def test_the_command_overrides_the_hyperparameters(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(SETUPS, "tictactoe", small("tictactoe"))
+    options = ["--checkpoint-dir", str(tmp_path), "--method", "gumbel"]
+    overrides = ["--learning-rate", "0.0025", "--steps-per-generation", "3", "--simulations", "5"]
+    overrides += ["--buffer-generations", "7", "--episodes-per-generation", "3", "--c-scale", "0.4"]
+    overrides += ["--initial-start-fraction", "1.0", "--blocks", "2", "--channels", "8"]
+
+    assert main([*options, *overrides, "--self-play-workers", "1"]) == 0
+
+    config = json.loads(capsys.readouterr().out.splitlines()[0])
+    training = config["training"]
+    assert config["network"] == {"blocks": 2, "channels": 8}
+    assert training["learning_rate"] == 0.0025
+    assert training["steps_per_generation"] == 3
+    assert training["buffer_generations"] == 7
+    assert training["episodes_per_generation"] == 3
+    assert training["self_play_workers"] == 1
+    assert training["self_play"]["simulations"] == 5
+    assert training["self_play"]["gumbel"]["c_scale"] == 0.4
+    assert config["self_play_start"]["initial_fraction"] == 1.0
+
+
+def test_the_c_scale_override_leaves_the_evaluation_search_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.shared.hyperparameters import EVALUATION_GUMBEL, GUMBEL
+
+    monkeypatch.setitem(SETUPS, "tictactoe", small("tictactoe"))
+
+    assert main(["--checkpoint-dir", str(tmp_path), "--method", "gumbel", "--c-scale", "0.4"]) == 0
+
+    assert EVALUATION_GUMBEL.c_scale == GUMBEL.c_scale == 0.1
+
+
+def test_the_command_refuses_a_c_scale_for_puct(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        main(["--checkpoint-dir", str(tmp_path), "--c-scale", "0.4"])
+    with pytest.raises(SystemExit):
+        main(["--checkpoint-dir", str(tmp_path), "--self-play-workers", "0"])
+
+
+def test_the_command_resumes_with_the_same_overrides(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(SETUPS, "tictactoe", small("tictactoe"))
+    options = ["--checkpoint-dir", str(tmp_path), "--method", "gumbel", "--c-scale", "0.4"]
+    assert main(options) == 0
+
+    with pytest.raises(SystemExit):
+        main([*options[:-1], "0.25", "--generations", "2", "--resume"])
+    assert main([*options, "--generations", "2", "--resume"]) == 0

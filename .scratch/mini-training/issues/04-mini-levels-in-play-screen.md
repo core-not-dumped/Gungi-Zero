@@ -22,3 +22,13 @@
 - [ ] `ai/` 를 건드리므로 `-m from_scratch` 를 다시 돌린다. CLAUDE.md 의 `make_levels`·`play` 설명을 고친다
 
 spec: "하루 학습과 보고" 25.
+
+## Comments
+
+2026-12-02 (에이전트). 03 이 끝났다. 맨 위 단계 후보는 B 1020(`checkpoints/mini-day/B/generation-1020.pt`)이고 A 690
+(`checkpoints/mini-day/A/generation-0690.pt`)과 실력이 같다. 판정 3 의 탐색 AI Elo 는 두 번 쟀다
+(`docs/mini-training-report.md` 5절). 시험 시작 판 100개(대진마다 100판): 1020 1614, 깊이 1·2·3 616·1169·1402
+(`checkpoints/mini-day/search-elo-B.out`). 시험 시작 판 100개 + 이어 뽑은 150개(대진마다 500판, 세 신경망을 한
+대진표): 1020 1613, 깊이 1·2·3 575·1105·1353 (`checkpoints/mini-day/elo-compare-250.out`). 위의 결정("판정 3 의
+값, 시험 시작 판")에 맞는 것은 앞의 것이고, 뒤의 것은 판이 더 많지만 고정 묶음이 아니다. 어느 쪽을 쓸지 이
+티켓에서 정한다. 깊이 1·2 는 거의 전승 대진으로만 이어져 구간이 넓다(깊이 1 512~660).

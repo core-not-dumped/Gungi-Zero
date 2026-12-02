@@ -19,7 +19,11 @@ from games.base import Game, Player
 from games.mini_gungi import Gungi
 from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import TicTacToe
-from scripts.shared.hyperparameters import EVALUATION_GUMBEL, GUMBEL
+from scripts.shared.hyperparameters import (
+    EVALUATION_GUMBEL,
+    GUMBEL,
+    MINI_GUNGI_GUMBEL_C_SCALE,
+)
 from scripts.shared.overrides import apply_overrides
 from scripts.shared.players import evaluation_search
 from scripts.shared.setups import SETUPS, with_method
@@ -349,3 +353,11 @@ def test_choosing_gumbel_keeps_the_simulations_and_drops_the_puct_values() -> No
         apply_overrides(changed, {"dirichlet_alpha": 1.0})
     with pytest.raises(ValueError):
         apply_overrides(changed, {"exploration_moves": 2})
+
+
+def test_the_mini_self_play_uses_its_own_c_scale() -> None:
+    # 평가는 게임과 상관없이 `EVALUATION_GUMBEL` 이다 (`evaluation_search`).
+    gumbel = with_method(SETUPS["mini-gungi"], "gumbel").training.self_play.gumbel
+    assert gumbel == replace(GUMBEL, c_scale=MINI_GUNGI_GUMBEL_C_SCALE)
+    assert GUMBEL.c_scale != MINI_GUNGI_GUMBEL_C_SCALE
+    assert with_method(SETUPS["nano-gungi"], "gumbel").training.self_play.gumbel == GUMBEL

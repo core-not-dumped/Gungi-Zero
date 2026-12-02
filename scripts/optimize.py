@@ -141,7 +141,7 @@ def suggest(trial: optuna.trial.BaseTrial) -> dict[str, float]:
 
 
 MINI_FIRST_TRIALS: tuple[dict[str, Any], ...] = (
-    # 옮겨 온 값 (`MINI_GUNGI_*`, `GUMBEL`).
+    # 옮겨 온 값 (2026-12-02 에 바꾸기 전의 `MINI_GUNGI_*`, `GUMBEL`).
     {
         "simulations": 100,
         "steps_per_generation": 200,

@@ -105,13 +105,15 @@ def test_random_walk_starts_redraw_excluded_boards() -> None:
 
 
 def test_gumbel_on_mini_mixes_its_starts_and_puct_does_not() -> None:
+    from scripts.shared.hyperparameters import MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION
     from scripts.shared.setups import SETUPS, with_method
 
     mini = SETUPS["mini-gungi"]
     gumbel = with_method(mini, "gumbel")
 
     assert (mini.initial_start_fraction, mini.start_walk_plies) == (1.0, None)
-    assert (gumbel.initial_start_fraction, gumbel.start_walk_plies) == (0.25, (0, 8))
+    assert gumbel.initial_start_fraction == MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION < 1.0
+    assert gumbel.start_walk_plies == (0, 8)
     # 나노와 틱택토의 시작 규칙은 방식으로 바뀌지 않는다.
     for name in ("nano-gungi", "tictactoe"):
         setup = SETUPS[name]

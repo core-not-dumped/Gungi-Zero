@@ -9,6 +9,15 @@ uv run python -m scripts.train --game mini-gungi --generations 800 --device cuda
 `--method gumbel` 은 자가 대국을 Gumbel 로 바꾼다(`scripts.shared.setups.with_method`). 미니 군의는
 시작 판도 함께 섞는다(ADR-0010).
 
+하이퍼파라미터는 `scripts.shared.overrides` 의 이름을 옵션으로 덮어쓴다(밑줄은 `-`). 탐색 방식을
+바꾼 설정 위에 덮어쓴다. `--c-scale` 은 자가 대국의 Gumbel 에만 쓰고 평가 대국
+(`EVALUATION_GUMBEL`)은 그대로다. `--self-play-workers` 는 자가 대국 작업자 수다.
+
+uv run python -m scripts.train --game mini-gungi --method gumbel --blocks 4 --channels 64 \
+    --learning-rate 0.0025 --steps-per-generation 250 --simulations 40 --buffer-generations 40 \
+    --episodes-per-generation 250 --c-scale 0.25 --initial-start-fraction 0.36 \
+    --self-play-workers 2 --generations 100000 --device cuda --wandb online
+
 `--wandb` 가 `disabled`(기본)면 메모리 로거이고, 끝나면 설정 한 줄과 세대마다 한 줄을 JSON 으로
 찍는다. 그 밖에는 세대마다 걸린 초와 함께 바로 찍고 wandb 에도 적는다.
 
@@ -22,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from ai.logger import Logger, MemoryLogger
@@ -33,7 +43,8 @@ from scripts.shared.loggers import (
     WandbLogger,
     start_training_wandb,
 )
-from scripts.shared.setups import SEARCH_METHODS, SETUPS, with_method
+from scripts.shared.overrides import OVERRIDABLE, apply_overrides
+from scripts.shared.setups import SEARCH_METHODS, SETUPS, GameSetup, with_method
 from scripts.shared.training import (
     CHECKPOINT_ROOT,
     RESUME_HELP,
@@ -41,6 +52,23 @@ from scripts.shared.training import (
     print_records,
     run,
 )
+
+# 옵션으로 덮어쓰는 이름. 탐색 방식은 `--method` 가 따로 고른다.
+_OVERRIDE_OPTIONS = tuple(name for name in OVERRIDABLE if name != "method")
+
+
+def chosen_setup(args: argparse.Namespace) -> GameSetup:
+    """게임 설정에 탐색 방식과 덮어쓴 값을 넣는다. 맞지 않는 값은 `ValueError` 다."""
+    setup = with_method(SETUPS[args.game], args.method)
+    overrides = {
+        name: getattr(args, name) for name in _OVERRIDE_OPTIONS if getattr(args, name) is not None
+    }
+    if overrides:
+        setup = apply_overrides(setup, overrides)
+    if args.self_play_workers is not None:
+        training = replace(setup.training, self_play_workers=args.self_play_workers)
+        setup = replace(setup, training=training)
+    return setup
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -60,11 +88,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--resume", action="store_true", help=RESUME_HELP)
     parser.add_argument("--wandb", choices=("online", "offline", "disabled"), default="disabled")
+    parser.add_argument("--wandb-name", help="wandb run 이름. 없으면 wandb 가 짓는다")
+    parser.add_argument("--self-play-workers", type=int, help="자가 대국 작업자 프로세스 수")
+    for name in _OVERRIDE_OPTIONS:
+        parser.add_argument(
+            f"--{name.replace('_', '-')}", type=OVERRIDABLE[name], help="이 값을 덮어쓴다"
+        )
     args = parser.parse_args(argv)
     if args.generations < 1:
         parser.error("--generations 는 1 이상이다")
     if args.resume and args.checkpoint_dir is None:
         parser.error("--resume 은 이을 --checkpoint-dir 이 있어야 한다")
+    try:
+        setup = chosen_setup(args)
+    except ValueError as error:
+        parser.error(str(error))
 
     directory = args.checkpoint_dir or new_checkpoint_dir(args.game, args.seed)
     wandb_run = None
@@ -74,10 +112,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.wandb != "disabled":
             resume_from = directory if args.resume else None
             wandb_run = start_training_wandb(args.wandb, "train", resume_from=resume_from)
+            if args.wandb_name is not None:
+                wandb_run.name = args.wandb_name
             # 세대마다 걸린 초(`time/generation_seconds`)도 적는다.
             logger = TimingLogger(TeeLogger(PrintingLogger(), WandbLogger(wandb_run)))
         run(
-            with_method(SETUPS[args.game], args.method),
+            setup,
             logger=logger,
             generations=args.generations,
             checkpoint_dir=directory,

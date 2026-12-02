@@ -15,6 +15,8 @@ wandb 를 거치지 않으려면 `--wandb disabled` 를 쓴다.
 탐색 AI, 랜덤 AI 와 두는 세대들과 둔다. 탐색 AI 의 Elo 는 마지막 세대의 step 에 `elo/search_<깊이>`
 로 적는다.
 
+`--method gumbel` 은 세대들을 Gumbel 로 둔다(기본 PUCT). 탐색 AI·랜덤 AI 는 그대로다.
+
 `--generations` 로 일부 세대만 잰다. `--workers` 가 1 보다 크면 대진을 프로세스 여럿에 나눠
 둔다. 프로세스마다 torch 스레드는 하나라 `--device cpu` 와 함께 쓴다.
 
@@ -59,7 +61,7 @@ from scripts.shared.players import (
     search_player,
 )
 from scripts.shared.run_names import rating_name
-from scripts.shared.setups import SETUPS
+from scripts.shared.setups import SEARCH_METHODS, SETUPS
 from scripts.shared.solution import SOLUTION_PATH
 
 
@@ -98,9 +100,10 @@ class Table:
         openings: Sequence[Any],
         simulations: int,
         device: str,
+        method: str = SEARCH_METHODS[0],
     ) -> None:
         self._setup = SETUPS[game]
-        self._arguments = (files, openings, simulations, device)
+        self._arguments = (files, openings, simulations, device, method)
         self._players: dict[int, AI[Any, Any]] = {}
 
     def play(self, pair: tuple[int, int]) -> PairScore[int]:
@@ -110,7 +113,7 @@ class Table:
         return play_pair(game, (high, self._player(high)), (low, self._player(low)), openings)
 
     def _player(self, generation: int) -> Callable[[int], AI[Any, Any]]:
-        files, _, simulations, device = self._arguments
+        files, _, simulations, device, method = self._arguments
         setup = self._setup
         if generation == RANDOM:
             return lambda index: RandomAI(setup.game, index)
@@ -119,7 +122,7 @@ class Table:
             return lambda index: search_player(setup, depth, seed=index)
         if generation not in self._players:
             self._players[generation] = checkpoint_player(
-                setup, files[generation], simulations=simulations, device=device
+                setup, files[generation], simulations=simulations, device=device, method=method
             )
         return lambda index: self._players[generation]
 
@@ -177,6 +180,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         help=f"참가자로 더할 탐색 AI 의 깊이 (상대 패널은 {' '.join(map(str, SEARCH_DEPTHS))})",
     )
     parser.add_argument("--workers", type=int, default=1, help="대진을 두는 프로세스 수")
+    parser.add_argument(
+        "--method", choices=SEARCH_METHODS, default=SEARCH_METHODS[0], help="세대의 평가 탐색 방식"
+    )
     parser.add_argument("--wandb", choices=("online", "offline", "disabled"), default="online")
     args = parser.parse_args(argv)
     setup = SETUPS[args.game]
@@ -234,13 +240,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "search_depths": sorted(set(args.search_depths)),
                 "prior_draws": ELO_PRIOR_DRAWS,
                 "simulations": simulations,
+                "method": args.method,
                 "temperature": EVALUATION_TEMPERATURE,
             },
         }
     )
 
     started = time.perf_counter()
-    arguments = (setup.name, files, openings.positions, simulations, args.device)
+    arguments = (setup.name, files, openings.positions, simulations, args.device, args.method)
     finished: dict[int, PairScore[int]] = {}
     for number, score in play_pairs(pairs, arguments, workers=args.workers):
         finished[number] = score

@@ -55,6 +55,18 @@ alpha 를 1.08 에서 1.09 로 고쳤다. 위의 기록과 그때까지의 성�
 보았고, 나노처럼 75% 를 도달 가능한 국면에서 시작하자 세 시드 모두 무패, 일치율 0.86~0.91 이었다
 (Windows CPU, torch 스레드 1, 일회성 스크립트). 탐색과 다른 값은 그대로다. PUCT 틱택토는 바꾸지
 않았다.
+
+2026-12-02, 미니 군의 (5단계, 티켓 03). 처음 값(탐색 100, 판 100, 버퍼 10, 스텝 200, lr 1e-3, Gumbel
+c_scale 0.1, 초기 국면 시작 비율 0.25)을 하루 학습의 설정 B 로 바꿨다. 탐색 40, 판 200, 버퍼 40,
+스텝 250, lr 0.0025, c_scale 0.4(`MINI_GUNGI_GUMBEL_C_SCALE`), 시작 비율 0.24 이고 신경망은 4x64
+그대로다. 미니 Optuna(`optuna/mini.journal`, 상위 t030·t045·t025)의 상위 값 근처에서 소유자가
+두 설정 A·B 를 골라 함께 학습했고(상위 3개를 시드 1 로 다시 돌리는 단계는 건너뛰었다), 멈춘 세대
+(A 690, B 1020)의 연습 시작 판 패널 점수가 459.0 대 460.0 이라 규칙대로 B 다. 둘의 Elo 차이는
++7(95% 구간 -17~+28)로 가를 수 없다 (`docs/mini-training-report.md`). 값은 Gumbel 로 골랐고
+PUCT 의 미니 자가 대국도 같은 탐색 횟수·학습 값을 쓰지만 PUCT 로는 재지 않았다. 하루 학습은
+두 설정을 함께 돌려 자가 대국 작업자를 2 로 줄였고, 여기 값(4)은 그대로다. 이 날짜 전의 미니
+속도 측정(`scripts.benchmark`, `docs/speedup.md`)은 탐색 100·판 100 의 값이라 그 뒤와 비교하지
+않는다.
 """
 
 from dataclasses import replace
@@ -65,8 +77,8 @@ from ai.resnet import ResNetConfig
 from ai.self_play import SelfPlayConfig
 from ai.training import TrainingConfig
 
-# Gumbel 탐색 방식의 고유 값 (ADR-0009). mctx `gumbel_muzero_policy` 의 기본값이다. 5단계의 미니
-# Optuna 만 자가 대국의 c_scale 을 바꾼다 (ADR-0010). 평가의 값은 바꾸지 않는다.
+# Gumbel 탐색 방식의 고유 값 (ADR-0009). mctx `gumbel_muzero_policy` 의 기본값이다. 미니 군의의
+# 자가 대국만 c_scale 을 바꾼다(`MINI_GUNGI_GUMBEL_C_SCALE`, ADR-0010). 평가의 값은 바꾸지 않는다.
 # 게임마다 같다. Gumbel 로 고르면 자가 대국은 이 값으로, 평가는 노이즈를 끈 `EVALUATION_GUMBEL`
 # 로 둔다. 탐색 횟수와 c_puct 밖의 PUCT 고유 값(루트 노이즈, temperature 수)은 쓰지 않는다.
 GUMBEL = GumbelConfig(considered=16, c_visit=50.0, c_scale=0.1, gumbel_scale=1.0)
@@ -185,10 +197,10 @@ NANO_GUNGI_TRAINING = TrainingConfig(
     self_play_workers=8,
 )
 
-# 미니 군의. **처음 값이고 학습해 본 적이 없다** (5단계에서 다시 본다). 구조와 학습 양은 나노 군의의
-# 것을 그대로 두었다. 초기 국면에서만 시작한다 — 상태를 모두 돌 수 없다.
+# 미니 군의. 자가 대국과 학습의 값은 5단계 하루 학습의 설정 B 다(위의 2026-12-02 기록). Gumbel 로
+# 골랐다. 루트 노이즈와 temperature 수는 PUCT 의 값이라 고르지 않았다.
 MINI_GUNGI_SELF_PLAY = SelfPlayConfig(
-    simulations=100,
+    simulations=40,
     # 평균 합법수 14.73. 측정 보고(`docs/measurement-report.md`)의 평균 분기 계수 (ADR-0011 배치).
     root_noise=RootNoise(alpha=0.68, epsilon=0.25),
     # 랜덤 대국 길이의 중앙값 34수의 3분의 1.
@@ -197,10 +209,11 @@ MINI_GUNGI_SELF_PLAY = SelfPlayConfig(
 MINI_GUNGI_NETWORK = ResNetConfig(blocks=4, channels=64)
 MINI_GUNGI_TRAINING = TrainingConfig(
     self_play=MINI_GUNGI_SELF_PLAY,
-    episodes_per_generation=100,
-    buffer_generations=10,
-    steps_per_generation=200,
+    episodes_per_generation=200,
+    buffer_generations=40,
+    steps_per_generation=250,
     batch_size=128,
+    learning_rate=0.0025,
     checkpoint_every=5,
     parallel_games=64,
     evaluation_cache=50_000,
@@ -210,8 +223,11 @@ MINI_GUNGI_TRAINING = TrainingConfig(
     self_play_workers=4,
 )
 MINI_GUNGI_EVALUATION_SIMULATIONS = 100
-# Gumbel 로 학습할 때의 자가 대국 시작 (ADR-0010, 틱택토의 교훈). 25% 는 초기 국면, 나머지는 초기
+# Gumbel 로 학습할 때의 자가 대국 시작 (ADR-0010, 틱택토의 교훈). 24% 는 초기 국면, 나머지는 초기
 # 국면에서 0~8수를 무작위로 둔 판이다. 시험 시작 판과 `board_key` 가 같거나 끝난 판은 다시 뽑는다.
 # PUCT 는 초기 국면에서만 시작한다 — 노이즈와 temperature 가 탐험을 맡는다.
-MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION = 0.25
+MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION = 0.24
 MINI_GUNGI_GUMBEL_START_PLIES = (0, 8)
+# Gumbel 로 학습할 때 자가 대국의 Q 배율(`GUMBEL.c_scale` 을 바꾼다). 평가(`EVALUATION_GUMBEL`)는
+# 그대로다.
+MINI_GUNGI_GUMBEL_C_SCALE = 0.4
