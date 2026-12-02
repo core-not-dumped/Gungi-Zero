@@ -140,7 +140,7 @@ def mini_rating_log(
     return log
 
 
-def test_the_mini_levels_keep_the_ratings_of_the_log_and_add_its_search_ai(
+def test_the_mini_levels_keep_the_ratings_of_the_log(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     log = mini_rating_log(tmp_path, monkeypatch, capsys)
@@ -156,10 +156,8 @@ def test_the_mini_levels_keep_the_ratings_of_the_log_and_add_its_search_ai(
     levels = loaded.levels
     ratings = [level.rating for level in levels]
     assert ratings == sorted(ratings)
-    [search] = [level for level in levels if level.kind == "search"]
-    assert search.depth == 1
-    # 기록의 점수를 고정한다: 새 대진이 탐색 AI 와 맨 위의 점수를 바꾸지 않는다.
-    assert search.rating == round(dict(summary["search_ratings"])[1], 1)
+    # 탐색 AI 는 후보의 점수를 재는 상대일 뿐 단계가 아니다.
+    assert all(level.kind == "network" for level in levels)
     # 후보는 탐색 AI 와 맨 위와 둔다(랜덤 AI 와는 두지 않는다).
     assert {pair["opponent"] for pair in report["pairs"]} == {-1, 2}
     # Elo 를 재지 않은 이른 세대(1)도 약한 기반이다.
@@ -170,6 +168,7 @@ def test_the_mini_levels_keep_the_ratings_of_the_log_and_add_its_search_ai(
     # 맨 위(가장 강한 세대)는 Elo 를 잰 방식 그대로 둔다. 아래 단계는 PUCT 다.
     [top] = [level for level in levels if level.kind == "network" and not level.runner_ups]
     assert top.method == "gumbel"
+    # 기록의 점수를 고정한다: 새 대진이 맨 위의 점수를 바꾸지 않는다.
     assert top.rating == round(dict(summary["ratings"])[2], 1)
     assert all(level.method == "puct" for level in levels if level.runner_up_probability > 0)
 

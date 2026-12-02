@@ -1,7 +1,7 @@
 """Elo 난이도 단계. `scripts.make_levels` 가 만들고 대국 화면(`scripts.play`)이 읽는다.
 
-단계 하나는 저장한 세대와 그 탐색 횟수·1위 대신 그다음 수를 두는 확률, 완벽한 상대(풀이 파일),
-또는 탐색 AI(깊이)다.
+단계 하나는 저장한 세대와 그 탐색 횟수·1위 대신 그다음 수를 두는 확률, 또는 완벽한 상대(풀이
+파일)다.
 점수는 `scripts.rate` 와 같은 대진 위의 상대값이다(랜덤 AI 0점).
 """
 
@@ -17,12 +17,7 @@ from typing import Any, Literal
 
 from eval.elo import PairScore
 from eval.perfect import PerfectAI
-from scripts.shared.players import (
-    checkpoint_player,
-    checkpoint_search,
-    runner_up_player,
-    search_player,
-)
+from scripts.shared.players import checkpoint_player, checkpoint_search, runner_up_player
 from scripts.shared.setups import GameSetup
 from scripts.shared.solution import load_solution_once
 
@@ -40,19 +35,17 @@ class Level:
     """`rating` 은 잰 Elo 다. `kind` 가 `"network"` 면 `path` 는 가중치 파일이고, `method`
     (`"puct"`·`"gumbel"`)로 `simulations` 번 탐색해 두되 `runner_up_probability` 의 확률로 1위 수
     대신 2위부터 `1 + runner_ups` 위까지의 수(방문 비율 `min_share` 이상)를 둔다
-    (`scripts.shared.players.runner_up_player`). `"perfect"` 면 `path` 는 풀이 파일이다.
-    `"search"` 면 깊이 `depth` 의 탐색 AI 다(`scripts.shared.players.search_player`). 쓰지 않는
-    값은 기본값 그대로다."""
+    (`scripts.shared.players.runner_up_player`). `"perfect"` 면 `path` 는 풀이 파일이고 나머지는
+    쓰지 않는다."""
 
     rating: float
-    kind: Literal["network", "perfect", "search"]
+    kind: Literal["network", "perfect"]
     path: str = ""
     simulations: int = 0
     runner_up_probability: float = 0.0
     runner_ups: int = 0
     min_share: float = 0.0
     method: str = "puct"
-    depth: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,12 +181,13 @@ def load_levels(path: Path) -> LevelSet:
         raise ValueError(f"{path} 는 난이도 단계 파일이 아니다. 다시 만든다") from error
 
 
+# 대국 화면의 이름표는 Elo 를 이 단위로 반올림해 적는다. 잰 값의 오차(±20)보다 촘촘히 적지 않는다.
+LEVEL_NAME_STEP = 50
+
+
 def level_name(level: Level) -> str:
-    """대국 화면의 선택지 이름."""
-    name = f"Elo {level.rating:.0f}"
-    if level.kind == "search":
-        return f"탐색 AI 깊이 {level.depth} ({name})"
-    return f"{name} (완벽)" if level.kind == "perfect" else name
+    """대국 화면의 선택지 이름: `LEVEL_NAME_STEP` 단위로 반올림한 Elo 만 적는다."""
+    return f"Elo {round(level.rating / LEVEL_NAME_STEP) * LEVEL_NAME_STEP}"
 
 
 def opponent_factory(
@@ -203,9 +197,6 @@ def opponent_factory(
     if level.kind == "perfect":
         solution = load_solution_once(setup, Path(level.path))
         return lambda game, seed: PerfectAI(solution, seed).choose
-    if level.kind == "search":
-        depth = level.depth
-        return lambda game, seed: search_player(setup, depth, seed).choose
     path = Path(level.path)
     options = {"simulations": level.simulations, "device": device, "method": level.method}
     if level.runner_up_probability == 0:

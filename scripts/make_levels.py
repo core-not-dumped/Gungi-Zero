@@ -20,9 +20,10 @@ uv run python -m scripts.make_levels --elo-log <기록> --workers 9
 상대들에 맞춘다(`scripts.shared.levels.rating_against`). 후보는 기록에 탐색 AI
 (`scripts.rate --search-depths`)가 있으면 탐색 AI 들과 맨 위와, 없으면 랜덤 AI 와 맨 위와 둔다.
 모두 함께 맞추면 약한 후보가 랜덤 AI 를 전승하는 대진(가상 무승부로만 간격이 정해진다)이 기록의
-점수를 끌어내린다 — 미니에서 맨 위 1614 가 1250 이 되었다(2026-12-02). 기록의 탐색 AI 는 그 깊이마다
-단계로 더한다. 풀이가 있는 게임(나노)은 완벽한 상대의 점수를 재야 해서 모두 함께 맞춘다. 기반
-세대의 이른 세대는 Elo 를 재지 않은 저장 세대여도 된다. 단계 파일은 점수 순이다.
+점수를 끌어내린다 — 미니에서 맨 위 1614 가 1250 이 되었다(2026-12-02). 탐색 AI 는 후보를 재는
+상대일 뿐 단계로 넣지 않는다(소유자 결정, 2026-12-02). 풀이가 있는 게임(나노)은 완벽한 상대의
+점수를 재야 해서 모두 함께 맞춘다. 기반 세대의 이른 세대는 Elo 를 재지 않은 저장 세대여도 된다.
+단계 파일은 점수 순이다.
 
 `--workers` 가 1 보다 크면 대진을 프로세스 여럿에 나눠 둔다. 프로세스마다 torch 스레드는 하나다.
 신경망이 두므로 `--device cuda`(기본)로 돌린다. 프로세스마다 CUDA 컨텍스트를 쓴다.
@@ -378,16 +379,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         if level not in below:
             below.append(level)
-    searches = [
-        Level(round(fitted[search_number(depth)], 1), "search", depth=depth)
-        for depth in search_depths
-    ]
     if solution is None:
         rating = round(fitted[strongest], 1)
         top = Level(rating, "network", str(files[strongest]), simulations, method=method)
     else:
         top = Level(round(fitted[PERFECT], 1), "perfect", str(solution))
-    ordered = sorted((*below, *searches, top), key=lambda level: level.rating)
+    ordered = sorted((*below, top), key=lambda level: level.rating)
     output = args.output or levels_path(setup.name)
     # 가중치는 `levels/<게임>/` 에 복사해 둔다.
     levels = with_copied_weights(LevelSet(setup.name, tuple(ordered)), output.with_suffix(""))

@@ -27,7 +27,6 @@ from scripts.shared.levels import (
     stepped_targets,
     with_copied_weights,
 )
-from scripts.shared.players import search_player
 from scripts.shared.setups import SETUPS
 
 SETUP = SETUPS["nano-gungi"]
@@ -173,32 +172,13 @@ def test_a_file_in_another_format_is_refused(tmp_path: Path) -> None:
         load_levels(path)
 
 
-def test_a_search_level_survives_saving_and_loading_and_is_named_with_its_depth(
-    tmp_path: Path,
-) -> None:
-    levels = LevelSet("mini-gungi", (Level(749.6, "search", depth=2), level(900)))
-    path = tmp_path / "levels.json"
-    save_levels(levels, path)
-
-    loaded = load_levels(path)
-
-    assert loaded == levels
-    assert level_name(loaded.levels[0]) == "탐색 AI 깊이 2 (Elo 750)"
-    assert level_name(loaded.levels[1]) == "Elo 900"
-
-
-def test_the_search_opponent_plays_the_alphabeta_move() -> None:
-    mini = SETUPS["mini-gungi"]
-    game = mini.game
-    start = game.initial_position()
-    choose = opponent_factory(mini, Level(600, "search", depth=1))(game, 0)
-
-    assert choose(start) == search_player(mini, 1, seed=0).choose(start)
-
-
-def test_the_perfect_level_is_named_as_such() -> None:
-    assert level_name(level(512.4)) == "Elo 512"
-    assert level_name(Level(1490.6, "perfect", "s.pickle")) == "Elo 1491 (완벽)"
+def test_a_level_is_named_by_its_rating_rounded_to_fifty() -> None:
+    assert level_name(level(811.0)) == "Elo 800"
+    assert level_name(level(869.1)) == "Elo 850"
+    assert level_name(level(1406.2)) == "Elo 1400"
+    assert level_name(level(1614.3)) == "Elo 1600"
+    # 완벽한 상대도 따로 적지 않는다.
+    assert level_name(Level(888.5, "perfect", "s.pickle")) == "Elo 900"
 
 
 def test_an_opponent_plays_legal_moves_from_a_saved_checkpoint(tmp_path: Path) -> None:
@@ -261,30 +241,7 @@ def test_the_play_screen_offers_random_first_then_the_saved_levels(tmp_path: Pat
     assert list(offered) == ["나노 3x4"]
     options = offered["나노 3x4"]
 
-    assert [name for name, _ in options] == ["Elo 0", "Elo 201"]
-
-
-def test_the_mini_play_screen_lists_the_search_ai_among_the_levels_by_rating(
-    tmp_path: Path,
-) -> None:
-    mini = SETUPS["mini-gungi"]
-    network = ResNet(mini.game.tensor_shape, mini.game.action_space_size, mini.network)
-    checkpoint = tmp_path / "generation-0001.pt"
-    torch.save(network.state_dict(), checkpoint)
-    networks = [Level(rating, "network", str(checkpoint), 2) for rating in (598.0, 1203.0)]
-    searches = [Level(rating, "search", depth=depth) for depth, rating in ((1, 616.0), (2, 1169.0))]
-    path = tmp_path / "mini-gungi.json"
-    save_levels(LevelSet("mini-gungi", (networks[0], searches[0], searches[1], networks[1])), path)
-
-    options = level_options(tmp_path)["미니 5x5"]
-
-    assert [name for name, _ in options] == [
-        "Elo 0",
-        "Elo 598",
-        "탐색 AI 깊이 1 (Elo 616)",
-        "탐색 AI 깊이 2 (Elo 1169)",
-        "Elo 1203",
-    ]
+    assert [name for name, _ in options] == ["Elo 0", "Elo 200"]
 
 
 def test_without_a_level_file_the_play_screen_has_no_levels(tmp_path: Path) -> None:
