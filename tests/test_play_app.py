@@ -25,6 +25,7 @@ from ui.app import (
     App,
     Puzzle,
     PuzzleBook,
+    advice_badge,
 )
 from ui.session import PlaySession
 
@@ -511,14 +512,13 @@ def test_every_puzzle_screen_fits_the_window() -> None:
         assert pygame.Rect((0, 0), WINDOW_SIZE).contains(button.rect)
 
 
-def test_the_advice_names_the_piece_to_move() -> None:
-    app = advised_app()
-    press(app, "대국 시작")
+def test_the_advice_badge_shows_the_rank_and_the_share_only() -> None:
     game = VARIANTS[0][1]
 
-    # 시작 판에서 c2 의 ▲大 를 c1 의 ▲兵 위에 쌓는 수.
-    assert app.advice_piece(game.parse_move("c2-c1^")) == "c2大^"
-    assert app.advice_piece(game.parse_move("b1-b2")) == "b1帥"
+    # 어느 말이 어디로 가는지는 화살표가 보이고, 배지에는 순위와 확률만 적는다.
+    assert advice_badge(0, game.parse_move("b1-b2"), 0.724) == "① 72%"
+    # 쌓는 수는 잡는 수와 도착 칸이 같아 보이므로 "쌓기" 를 붙인다.
+    assert advice_badge(1, game.parse_move("c2-c1^"), 0.2) == "② 20% 쌓기"
 
 
 def test_advice_leaves_out_moves_the_ai_hardly_looked_at() -> None:

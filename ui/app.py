@@ -63,6 +63,9 @@ LEAVING_ALPHA = 60
 # 추천수 순위마다의 색과 표시. 1위부터다.
 ADVICE_COLORS = ((40, 90, 220), (200, 90, 20), (140, 50, 170))
 RANK_MARKS = ("①", "②", "③")
+BADGE_TEXT = (255, 255, 255)
+# 추천수 화살표의 불투명도(0~255). 1위는 진하게, 나머지는 옅게 그려 말이 비쳐 보이게 한다.
+ADVICE_ARROW_ALPHA = (200, 140, 140)
 # 형세 막대의 사람 쪽과 상대 쪽.
 STANDING_MINE = (236, 214, 160)
 STANDING_THEIRS = (96, 70, 40)
@@ -431,15 +434,6 @@ class App:
         shown = ranked[:1] + tuple(pair for pair in ranked[1:] if pair[1] >= ADVICE_MIN_SHARE)
         return shown[:ADVICE_MOVES]
 
-    def advice_piece(self, move: GungiMove) -> str:
-        """추천수의 도착 칸에 적는, 옮길 말: 출발 칸 이름과 맨 위 말. 쌓는 수면 `^` 를 붙인다."""
-        assert self.session is not None
-        game = self.session.game
-        column, row = game.geometry.column_and_row(move.source)
-        name = game.geometry.column_name(column) + game.geometry.row_name(row)
-        _, symbol = game.tower(self.session.position, move.source)[-1]
-        return f"{name}{symbol}{'^' if move.stack else ''}"
-
     def _can_ask_advice(self) -> bool:
         session = self.session
         return (
@@ -664,21 +658,7 @@ class App:
 
         self._draw_preview(surface, session)
 
-        # 추천수: 순위마다 색을 달리해 출발 칸에 테두리, 도착 칸에 순위·옮길 말·확률을 적는다.
-        # 같은 칸이 여럿에 걸리면 높은 순위의 것만 그린다.
-        bordered: set[int] = set()
-        labelled: set[int] = set()
-        for rank, (move, share) in enumerate(self.advice):
-            color = ADVICE_COLORS[rank]
-            if move.source not in bordered:
-                bordered.add(move.source)
-                rect = self.square_rect(move.source).inflate(-2, -2)
-                pygame.draw.rect(surface, color, rect, 4)
-            if move.target not in labelled:
-                labelled.add(move.target)
-                corner = self.square_rect(move.target).inflate(-8, -8).bottomright
-                label = f"{RANK_MARKS[rank]}{self.advice_piece(move)} {share:.0%}"
-                self._write(surface, label, 18, color, bottomright=corner)
+        self._draw_advice(surface)
 
         # 열·행 이름은 수 표기와 같은 곳에서 얻는다 — 로그의 표기와 어긋날 수 없다.
         for column in range(geometry.width):
@@ -714,6 +694,59 @@ class App:
         pygame.draw.line(surface, TEXT, (middle, bar.top - 4), (middle, bar.bottom + 3), 2)
         self._write(surface, left, 20, TEXT, midright=(bar.left - 10, STANDING_TOP))
         self._write(surface, right, 20, TEXT, midleft=(bar.right + 10, STANDING_TOP))
+
+    def _draw_advice(self, surface: pygame.Surface) -> None:
+        """추천수: 순위 색의 반투명 화살표로 출발 칸에서 도착 칸을 잇고, 도착 칸 위쪽에 순위와
+        확률의 배지를 단다. 낮은 순위부터 그려 1위가 위에 온다. 한 칸에 배지가 여럿이면 높은
+        순위의 것만 단다."""
+        advice = self.advice
+        if not advice:
+            return
+        layer = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+        for rank in reversed(range(len(advice))):
+            move, _ = advice[rank]
+            color = (*ADVICE_COLORS[rank], ADVICE_ARROW_ALPHA[rank])
+            self._draw_arrow(
+                layer, self.square_rect(move.source), self.square_rect(move.target), color
+            )
+        surface.blit(layer, (0, 0))
+        badged: set[int] = set()
+        for rank, (move, share) in enumerate(advice):
+            if move.target in badged:
+                continue
+            badged.add(move.target)
+            image = self._font(15).render(advice_badge(rank, move, share), True, BADGE_TEXT)
+            badge = image.get_rect().inflate(12, 6)
+            cell = self.square_rect(move.target)
+            badge.midtop = (cell.centerx, cell.top + 3)
+            pygame.draw.rect(surface, ADVICE_COLORS[rank], badge, border_radius=badge.height // 2)
+            pygame.draw.rect(surface, BADGE_TEXT, badge, 1, border_radius=badge.height // 2)
+            surface.blit(image, image.get_rect(center=badge.center))
+
+    @staticmethod
+    def _draw_arrow(
+        layer: pygame.Surface,
+        source: pygame.Rect,
+        target: pygame.Rect,
+        color: tuple[int, int, int, int],
+    ) -> None:
+        """`source` 칸 가운데에서 `target` 칸 쪽으로 화살표. 두 칸의 말을 가리지 않게 양 끝을
+        칸 안쪽으로 줄인다."""
+        start = pygame.Vector2(source.center)
+        end = pygame.Vector2(target.center)
+        direction = end - start
+        if direction.length() == 0:
+            return
+        direction = direction.normalize()
+        size = source.width
+        start += direction * size * 0.08
+        end -= direction * size * 0.08
+        head = size * 0.3
+        side = pygame.Vector2(-direction.y, direction.x) * head * 0.55
+        neck = end - direction * head
+        width = max(6, size // 8)
+        pygame.draw.line(layer, color, start, neck, width)
+        pygame.draw.polygon(layer, color, [end, neck + side, neck - side])
 
     def _draw_preview(self, surface: pygame.Surface, session: PlaySession) -> None:
         """마우스 미리보기: 도착 칸을 비우고 수를 둔 뒤의 탑을 반투명하게 그린다. 출발 칸은
@@ -802,6 +835,11 @@ class App:
         for index, entry in enumerate(self.visible_log()):
             line(entry, LOG_TOP + index * LOG_LINE, 18)
 
+    def _font(self, size: int) -> pygame.font.Font:
+        if size not in self._fonts:
+            self._fonts[size] = pygame.font.SysFont(FONT_NAMES, size)
+        return self._fonts[size]
+
     def _write(
         self,
         surface: pygame.Surface,
@@ -810,10 +848,14 @@ class App:
         color: tuple[int, int, int],
         **anchor: tuple[int, int],
     ) -> None:
-        if size not in self._fonts:
-            self._fonts[size] = pygame.font.SysFont(FONT_NAMES, size)
-        image = self._fonts[size].render(text, True, color)
+        image = self._font(size).render(text, True, color)
         surface.blit(image, image.get_rect(**anchor))
+
+
+def advice_badge(rank: int, move: GungiMove, share: float) -> str:
+    """추천수 배지의 글: 순위와 확률. 쌓는 수는 잡는 수와 도착 칸이 같아 보여 "쌓기" 를 붙인다."""
+    badge = f"{RANK_MARKS[rank]} {share:.0%}"
+    return f"{badge} 쌓기" if move.stack else badge
 
 
 def _evaluate(
