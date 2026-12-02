@@ -104,11 +104,11 @@ def _outputs(
 
 
 def _value_target(sample: TrainingSample, mix: float) -> float:
-    """최종 결과에 루트 Q 를 `mix` 만큼 섞은 가치 타깃."""
+    """최종 결과에 탐색 가치를 `mix` 만큼 섞은 가치 타깃."""
     if not mix:
         return sample.value
-    assert sample.root_value is not None
-    return (1 - mix) * sample.value + mix * sample.root_value
+    assert sample.search_value is not None
+    return (1 - mix) * sample.value + mix * sample.search_value
 
 
 def _legal_cross_entropy(

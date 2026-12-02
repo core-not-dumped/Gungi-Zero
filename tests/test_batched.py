@@ -108,7 +108,7 @@ def assert_same(one, other) -> None:
         assert a.value == b.value
         assert a.move_number == b.move_number
         assert a.short_values == b.short_values
-        assert (a.root_value, a.surprise) == (b.root_value, b.surprise)
+        assert (a.search_value, a.surprise) == (b.search_value, b.surprise)
         assert (a.opponent_policy is None) == (b.opponent_policy is None)
         if a.opponent_policy is not None and b.opponent_policy is not None:
             np.testing.assert_array_equal(a.opponent_policy.indices, b.opponent_policy.indices)

@@ -260,17 +260,29 @@ class ScriptedNetwork:
         return logits, values
 
 
-# 탐색 한 번이면 루트 Q 는 (루트의 평가 + 둔 수의 가치) / 2 라 손으로 계산할 수 있다.
+# 신경망이 한 수를 거의 확신하면 개선된 정책도 그 수에 몰린다. 탐색 한 번이면 탐색 가치는 그 수의
+# Q, 곧 다음 국면의 가치의 부호를 바꾼 것이라 손으로 계산할 수 있다.
 ONE_SIMULATION = SelfPlayConfig(1, gumbel=GUMBEL)
-# λ 는 1 - 1/2 = 0.5 와 0 이다. 둘째는 지금 국면의 루트 Q 그대로다.
+# λ 는 1 - 1/2 = 0.5 와 0 이다. 둘째는 지금 국면의 탐색 가치 그대로다.
 ALL_EXTRAS = SampleExtras(
-    opponent_policy=True, short_value_horizons=(2.0, 1.0), root_value=True, surprise=True
+    opponent_policy=True, short_value_horizons=(2.0, 1.0), search_value=True, surprise=True
 )
 
 
-def drawn_in_three() -> SelfPlayResult:
+def three_moves() -> tuple[Gungi, ScriptedNetwork]:
+    """세 수 만에 무승부로 끝나는 나노와, 늘 첫 합법수를 두게 하는 신경망."""
     game = Gungi(replace(NANO_GUNGI, move_limit=3))
-    network = ScriptedNetwork(game, 3, [(0.6, None), (-0.2, None), (0.4, None)])
+    script: list[tuple[float, int | None]] = []
+    position = game.initial_position()
+    for value in (0.6, -0.2, 0.4):
+        move = game.legal_moves(position)[0]
+        script.append((value, canonical_index(game, position, move)))
+        position = game.apply_move(position, move)
+    return game, ScriptedNetwork(game, 3, script)
+
+
+def drawn_in_three() -> SelfPlayResult:
+    game, network = three_moves()
     result = play_self_play_episode(game, network, ONE_SIMULATION, seed=0, extras=ALL_EXTRAS)
     assert len(result.samples) == 3
     assert result.episode.outcome is Outcome.DRAW
@@ -298,24 +310,35 @@ def lost_in_two() -> tuple[Gungi, SelfPlayResult]:
     return game, result
 
 
-def test_the_root_value_is_kept_for_the_side_to_move() -> None:
-    # (0.6 - -0.2) / 2, (-0.2 - 0.4) / 2, (0.4 + 무승부 0) / 2
-    assert [s.root_value for s in drawn_in_three().samples] == pytest.approx([0.4, -0.3, 0.2])
-    # (0.2 - 0.5) / 2, (0.5 + 이김 1) / 2
+def test_the_search_value_is_kept_for_the_side_to_move() -> None:
+    # 다음 국면의 -0.2, 0.4 의 부호를 바꾼 것과 무승부 0
+    assert [s.search_value for s in drawn_in_three().samples] == pytest.approx([0.2, -0.4, 0.0])
+    # 다음 국면의 0.5 의 부호를 바꾼 것과 이김 1
     _, lost = lost_in_two()
-    assert [s.root_value for s in lost.samples] == pytest.approx([-0.15, 0.75])
+    assert [s.search_value for s in lost.samples] == pytest.approx([-0.5, 1.0])
 
 
-def test_the_short_value_averages_the_coming_root_values_and_the_result() -> None:
-    # 0.5·0.4 + 0.25·0.3 + 0.125·0.2 + 0.125·0,  0.5·-0.3 + 0.25·-0.2 + 0.25·0,  0.5·0.2 + 0.5·0
+def test_the_puct_search_value_is_the_root_value() -> None:
+    """PUCT 에는 개선된 정책이 없다. 첫 국면의 탐색은 같은 시드의 탐색 하나와 같다."""
+    game = Gungi(NANO_GUNGI)
+    network = UniformNetwork(game.tensor_shape, game.action_space_size)
+    extras = SampleExtras(search_value=True)
+    first = play_self_play_episode(game, network, NANO, seed=3, extras=extras).samples[0]
+
+    search = NANO.search(game, network, seed=3, device="cpu")
+    assert first.search_value == search.search(game.initial_position()).value
+
+
+def test_the_short_value_averages_the_coming_search_values_and_the_result() -> None:
+    # 0.5·0.2 + 0.25·0.4 + 0.125·0 + 0.125·0,  0.5·-0.4 + 0.25·0 + 0.25·0,  0
     drawn = [s.short_values for s in drawn_in_three().samples]
-    assert [first for first, _ in drawn] == pytest.approx([0.3, -0.2, 0.1])
-    assert [second for _, second in drawn] == pytest.approx([0.4, -0.3, 0.2])
-    # 0.5·-0.15 + 0.25·-0.75 + 0.25·-1,  0.5·0.75 + 0.5·1
+    assert [first for first, _ in drawn] == pytest.approx([0.2, -0.2, 0.0])
+    assert [second for _, second in drawn] == pytest.approx([0.2, -0.4, 0.0])
+    # 0.5·-0.5 + 0.25·-1 + 0.25·-1,  0.5·1 + 0.5·1
     _, lost = lost_in_two()
     values = [s.short_values for s in lost.samples]
-    assert [first for first, _ in values] == pytest.approx([-0.5125, 0.875])
-    assert [second for _, second in values] == pytest.approx([-0.15, 0.75])
+    assert [first for first, _ in values] == pytest.approx([-0.75, 1.0])
+    assert [second for _, second in values] == pytest.approx([-0.5, 1.0])
 
 
 def test_the_opponent_policy_is_seen_from_the_side_to_move() -> None:
@@ -388,7 +411,7 @@ def test_a_search_that_agrees_with_the_prior_is_not_surprising() -> None:
 def test_a_sample_holds_no_extras_unless_they_are_asked_for() -> None:
     for _, result in nano_results():
         for sample in result.samples:
-            extras = (sample.opponent_policy, sample.root_value, sample.surprise)
+            extras = (sample.opponent_policy, sample.search_value, sample.surprise)
             assert extras == (None, None, None)
             assert sample.short_values == ()
 
@@ -496,7 +519,7 @@ def test_only_the_full_searches_leave_samples_and_the_fast_ones_are_quiet() -> N
             if sample is not None:
                 np.testing.assert_array_equal(sample.board, game.encode(position))
                 np.testing.assert_array_equal(sample.policy, found.policy)
-                assert sample.root_value == found.value
+                assert sample.search_value == found.improved_value
             position = game.apply_move(position, move)
         fast_here = len(result.episode.moves) - len(samples)
         assert result.simulations == 12 * len(samples) + 4 * fast_here
@@ -539,9 +562,8 @@ def test_the_opponent_policy_is_learned_only_when_the_reply_was_searched_fully()
     assert skipped
 
 
-def test_the_short_value_uses_the_root_values_of_the_fast_searches_too() -> None:
-    game = Gungi(replace(NANO_GUNGI, move_limit=3))
-    network = ScriptedNetwork(game, 3, [(0.6, None), (-0.2, None), (0.4, None)])
+def test_the_short_value_uses_the_search_values_of_the_fast_searches_too() -> None:
+    game, network = three_moves()
     config = replace(SPLIT, full_simulations=1, fast_simulations=1)
     kept = set()
     for seed in range(20):
@@ -550,7 +572,7 @@ def test_the_short_value_uses_the_root_values_of_the_fast_searches_too() -> None
             continue
         for sample in result.samples:
             # 모두 크게 탐색한 대국(`drawn_in_three`)과 같은 값이다.
-            assert sample.short_values[0] == pytest.approx([0.3, -0.2, 0.1][sample.move_number])
+            assert sample.short_values[0] == pytest.approx([0.2, -0.2, 0.0][sample.move_number])
         kept.add(tuple(sample.move_number for sample in result.samples))
     # 큰 탐색이 한 번도 없는 대국은 샘플이 없다.
     assert () in kept

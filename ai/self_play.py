@@ -183,7 +183,7 @@ class SampleExtras:
     opponent_policy: bool = False
     # 짧은 시야의 가치마다 평균 몇 수 앞을 보는지. 비면 남기지 않는다.
     short_value_horizons: tuple[float, ...] = ()
-    root_value: bool = False
+    search_value: bool = False
     # Gumbel 에서만 남는다 (`SearchResult.surprise`).
     surprise: bool = False
 
@@ -220,8 +220,8 @@ class TrainingSample:
     opponent_policy: SparsePolicy | None = None
     # 시야마다 짧은 시야의 가치. 둘 차례인 쪽 시점이다.
     short_values: tuple[float, ...] = ()
-    # 루트 Q (`SearchResult.value`). 둘 차례인 쪽 시점이다.
-    root_value: float | None = None
+    # 탐색 가치 (`SearchResult.search_value`). 둘 차례인 쪽 시점이다.
+    search_value: float | None = None
     # 놀란 정도 (`SearchResult.surprise`).
     surprise: float | None = None
 
@@ -257,7 +257,7 @@ class _Turn:
     """대국의 한 수. 값은 모두 둔 쪽 시점이다."""
 
     player: Player
-    root_value: float
+    search_value: float
     # 둔 수의 Q. Gumbel 에만 있다.
     move_value: float | None
     # 작은 탐색(M12)으로 둔 수는 학습 샘플을 남기지 않아 `None` 이다.
@@ -361,7 +361,7 @@ def _episode_steps(
         turns.append(
             _Turn(
                 position.player,
-                result.value,
+                result.search_value,
                 result.move_values[result.moves.index(move)] if result.move_values else None,
                 _partial_sample(game, position, result) if is_full else None,
             )
@@ -380,7 +380,7 @@ def _episode_steps(
             number,
             opponent_policy=replies[number] if number < len(replies) else None,
             short_values=tuple(values[number] for values in ahead),
-            root_value=turn.root_value if extras.root_value else None,
+            search_value=turn.search_value if extras.search_value else None,
             surprise=turn.kept.surprise if extras.surprise else None,
         )
         for number, turn in enumerate(turns)
@@ -419,17 +419,17 @@ def _seen_from(
 
 
 def _short_values(turns: Sequence[_Turn], outcome: Outcome, horizon: float) -> list[float]:
-    """수마다 짧은 시야의 가치: `(1-λ) Σ λ^k Q(k수 뒤)`, 대국이 끝난 뒤의 몫은 최종 결과다.
+    """수마다 짧은 시야의 가치: `(1-λ) Σ λ^k V(k수 뒤)`, 대국이 끝난 뒤의 몫은 최종 결과다.
 
-    λ 는 `1 - 1/horizon` 이고 값은 그 수를 둔 쪽 시점이다. 뒤에서부터 `(1-λ) Q + λ x 다음 값` 으로
-    구하면 같은 합이다.
+    V 는 탐색 가치, λ 는 `1 - 1/horizon` 이고 값은 그 수를 둔 쪽 시점이다. 뒤에서부터
+    `(1-λ) V + λ x 다음 값` 으로 구하면 같은 합이다.
     """
     decay = 1 - 1 / horizon
     values: list[float] = []
     value, player = value_for(outcome, Player.FIRST), Player.FIRST
     for turn in reversed(turns):
         ahead = value if turn.player is player else -value
-        value, player = (1 - decay) * turn.root_value + decay * ahead, turn.player
+        value, player = (1 - decay) * turn.search_value + decay * ahead, turn.player
         values.append(value)
     return values[::-1]
 

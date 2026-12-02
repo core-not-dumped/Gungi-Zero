@@ -75,7 +75,7 @@ class TrainingConfig:
     short_value_weight: float = 0.0
     # M3: 시야마다 평균 몇 수 앞을 보는지.
     short_value_horizons: tuple[float, ...] = (3.0, 10.0)
-    # M4: 가치 타깃에 섞는 루트 Q 의 비율. 0 이면 최종 결과만 쓴다.
+    # M4: 가치 타깃에 섞는 탐색 가치의 비율. 0 이면 최종 결과만 쓴다.
     value_mix: float = 0.0
     # M5: 학습 샘플을 뽑는 무게 가운데 놀란 정도에 비례하는 몫. 0 이면 고르게 뽑는다. Gumbel 에만
     # 쓴다 — PUCT 의 사전 확률에는 루트 노이즈가 섞여 있다.
@@ -85,6 +85,7 @@ class TrainingConfig:
     # M6: 다 내린 학습률이 `learning_rate` 의 몇 배인지.
     learning_rate_final_fraction: float = 0.1
     # M7: 자가 대국과 체크포인트에 쓰는 가중치 평균이 스텝마다 남기는 비율. 0 이면 평균 내지 않는다.
+    # 학습 초반에는 더 빨리 따라간다 (`ai.weight_average`).
     weight_average_decay: float = 0.0
     # M9: 많이 틀린 국면의 보관함에서 시작하는 자가 대국의 비율. 0 이면 끈다. Gumbel 에만 쓴다.
     regret_start_fraction: float = 0.0
@@ -167,7 +168,7 @@ class TrainingConfig:
         return SampleExtras(
             opponent_policy=self.opponent_policy_weight > 0,
             short_value_horizons=self.short_value_horizons if self.short_value_weight > 0 else (),
-            root_value=self.value_mix > 0,
+            search_value=self.value_mix > 0,
             surprise=self.surprise_fraction > 0,
         )
 
@@ -263,7 +264,11 @@ def train(
     # 저장한 세대의 가중치에서 평균을 시작하고, 학습은 평균 내지 않은 가중치로 잇는다.
     average = None
     if config.weight_average_decay:
-        average = WeightAverage(network, config.weight_average_decay)
+        average = WeightAverage(
+            network,
+            config.weight_average_decay,
+            steps=0 if resumed is None else resumed.generation * config.steps_per_generation,
+        )
         if resumed is not None:
             assert resumed.raw_weights is not None
             network.load_state_dict(resumed.raw_weights)
@@ -297,7 +302,13 @@ def train(
                 raise ValueError(f"{generation}세대에 학습 샘플이 하나도 없다")
             samples = [sample for generation_samples in buffer for sample in generation_samples]
             if config.surprise_fraction:
-                buffer_weights.append(surprise_weights(buffer[-1], config.surprise_fraction))
+                buffer_weights.append(
+                    [
+                        weight
+                        for result in results
+                        for weight in surprise_weights(result.samples, config.surprise_fraction)
+                    ]
+                )
             learning_rate = config.learning_rate_at(generation)
             for group in optimizer.param_groups:
                 group["lr"] = learning_rate
@@ -390,14 +401,17 @@ def draw_games(
 
 
 def surprise_weights(samples: Sequence[TrainingSample], fraction: float) -> list[float]:
-    """한 세대의 학습 샘플을 뽑는 무게: `(1 - fraction) + fraction x (놀란 정도 / 그 평균)`.
+    """한 대국의 학습 샘플을 뽑는 무게: `(1 - fraction) + fraction x (놀란 정도 / 그 평균)`.
 
-    평균이 1 이라 세대끼리는 샘플 수에 비례해 뽑힌다. 놀란 정도가 모두 0 이면 모두 1 이다.
+    KataGo 처럼 대국 안에서만 무게를 나눈다. 대국마다 평균이 1 이라 대국끼리는 샘플 수에 비례해
+    뽑힌다. 놀란 정도가 모두 0 이면 모두 1 이고, 샘플이 없는 대국(M12)은 비어 있다.
     """
     surprises: list[float] = []
     for sample in samples:
         assert sample.surprise is not None
         surprises.append(sample.surprise)
+    if not surprises:
+        return []
     mean = sum(surprises) / len(surprises)
     if not mean:
         return [1.0] * len(surprises)

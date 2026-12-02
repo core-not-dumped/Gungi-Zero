@@ -308,6 +308,8 @@ def test_the_command_trains_and_resumes_with_every_method(
     assert main(options) == 0
 
     config, generation = (json.loads(line) for line in capsys.readouterr().out.splitlines())
+    # 켠 방법의 계산이 바뀌면 올린다. 이어 하기가 앞뒤의 계산을 섞지 않게 한다.
+    assert config["methods_version"] == 2
     training = config["training"]
     assert training["soft_policy_weight"] == 8
     assert training["opponent_policy_weight"] == 0.15

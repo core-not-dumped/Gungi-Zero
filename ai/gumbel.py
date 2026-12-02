@@ -244,8 +244,8 @@ class GumbelSearch(Generic[PositionT, MoveT]):
         node.raw_value = value
         return value
 
-    def _sigma(self, node: _Node[PositionT, MoveT]) -> list[float]:
-        """sigma(completed Q). mctx `qtransform_completed_by_mix_value` 의 기본값과 같다."""
+    def _completed(self, node: _Node[PositionT, MoveT]) -> tuple[list[float], float]:
+        """(completed Q, mixed value). 방문하지 않은 수의 Q 는 mixed value 다."""
         visits = node.child_visits
         sums = node.child_value_sums
         total = sum(visits)
@@ -263,12 +263,17 @@ class GumbelSearch(Generic[PositionT, MoveT]):
             value_sum / count if count else mixed
             for count, value_sum in zip(visits, sums, strict=True)
         ]
+        return completed, mixed
+
+    def _sigma(self, node: _Node[PositionT, MoveT]) -> list[float]:
+        """sigma(completed Q). mctx `qtransform_completed_by_mix_value` 의 기본값과 같다."""
+        completed, mixed = self._completed(node)
         low, high = min(completed), max(completed)
         if len(node.moves) < self._actions:
             # 합법수가 아닌 행동은 방문하지 않은 수라 mixed value 를 받는다.
             low, high = min(low, mixed), max(high, mixed)
         spread = max(high - low, _RESCALE_EPSILON)
-        scale = (self._config.c_visit + float(max(visits))) * self._config.c_scale
+        scale = (self._config.c_visit + float(max(node.child_visits))) * self._config.c_scale
         return [scale * ((value - low) / spread) for value in completed]
 
     def _select_interior(self, node: _Node[PositionT, MoveT]) -> int:
@@ -294,6 +299,10 @@ class GumbelSearch(Generic[PositionT, MoveT]):
         indices = canonical_action_indices(self._game, root.position, root.moves)
         improved = _softmax(root.logits, sigma)
         policy[indices] = improved
+        completed, _ = self._completed(root)
+        improved_value = sum(
+            share * value for share, value in zip(improved, completed, strict=True)
+        )
         # 루트 Q: PUCT(`ai.mcts`)와 같은 정의다. 자식의 가치 합은 루트에서 둘 차례인 쪽 시점이다.
         value = (root.raw_value + sum(root.child_value_sums)) / (1 + sum(root.child_visits))
         return SearchResult(
@@ -302,6 +311,7 @@ class GumbelSearch(Generic[PositionT, MoveT]):
             policy,
             chosen=root.moves[chosen],
             value=value,
+            improved_value=improved_value,
             surprise=_divergence(improved, root.logits),
             move_values=tuple(
                 value_sum / count if count else None

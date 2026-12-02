@@ -214,6 +214,35 @@ def test_the_root_value_is_defined_as_in_puct() -> None:
     assert result.value == pytest.approx(0.0)
 
 
+class FirstMoveWorse(UniformNetwork):
+    """균등 정책. 빈 판의 가치는 0.6, 돌이 하나 놓인 판은 -0.2 다."""
+
+    def __call__(self, boards: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        logits, _ = super().__call__(boards)
+        return logits, torch.where(boards.flatten(1).sum(dim=1) == 0, 0.6, -0.2)
+
+
+def test_the_improved_value_weighs_the_completed_q_by_the_improved_policy() -> None:
+    """빈 틱택토(9수)에서 탐색 한 번. 방문한 수의 Q 는 0.2 이고 나머지 8수는 mixed value
+    (0.6 + 0.2) / 2 = 0.4 다. sigma 는 0 과 (50 + 1) x 0.1 = 5.1 이라 방문한 수의 확률은
+    e^-5.1 / (e^-5.1 + 8) = 0.000761511 이다."""
+    game = TicTacToe()
+    network = FirstMoveWorse(game.tensor_shape, game.action_space_size)
+    result = search_for(game, 1, network=network).search(game.initial_position())
+
+    assert result.improved_value == pytest.approx(0.4 - 0.2 * 0.000761511, abs=1e-7)
+
+
+def test_the_improved_value_is_not_pulled_down_by_the_losing_moves() -> None:
+    """이기는 수가 하나뿐인 판. 방문을 나눈 루트 Q 보다 이기는 수의 가치 1 에 가깝다."""
+    game, position = position_of(TICTACTOE_WIN_IN_ONE)
+    result = search_for(game, 50).search(position)
+
+    assert result.improved_value is not None
+    assert result.value < 0.8
+    assert result.improved_value > 0.95
+
+
 def test_the_chosen_move_is_among_the_most_visited() -> None:
     game = TicTacToe()
     for seed in range(5):

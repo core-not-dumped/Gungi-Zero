@@ -19,6 +19,10 @@ from scripts.shared.setups import GameSetup
 
 CHECKPOINT_ROOT = Path("checkpoints")
 
+# 켠 학습 방법의 계산의 판. 바꾸면 올려서 앞뒤의 계산을 섞어 이어 하지 못하게 한다. 1 은 M3·M4 가
+# 루트 Q 를, M5 가 세대마다의 평균을, M7 이 처음부터 고정한 비율을 쓰던 것이다 (2026-12-02 까지).
+METHODS_VERSION = 2
+
 # 이어 할 때 달라도 되는 기록. 세대 수는 늘려 잇고, 장치는 두는 수를 바꾸지 않는다 (ADR-0008).
 _RESUMABLE_CHANGES = ("generations", "device")
 
@@ -61,6 +65,7 @@ def run(
         "variant": setup.variant,
         "network": asdict(setup.network),
         "training": asdict(setup.training),
+        "methods_version": METHODS_VERSION,
         # 나머지 비율은 도달 가능하고 끝나지 않은 상태에서 균등하게 뽑는다.
         "self_play_start": _start_settings(setup),
     }

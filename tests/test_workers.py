@@ -82,7 +82,7 @@ def test_two_workers_leave_the_same_extras_of_the_training_methods() -> None:
     samples = [sample for result in expected for sample in result.samples]
     assert any(sample.opponent_policy is not None for sample in samples)
     assert all(len(sample.short_values) == 2 for sample in samples)
-    assert all(sample.root_value is not None for sample in samples)
+    assert all(sample.search_value is not None for sample in samples)
     assert all(sample.surprise is not None for sample in samples)
 
 

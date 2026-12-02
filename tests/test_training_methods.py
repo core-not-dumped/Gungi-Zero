@@ -145,7 +145,7 @@ def test_each_short_value_has_its_own_squared_error() -> None:
 
 @pytest.mark.parametrize(
     ("result", "mix", "loss"),
-    # 신경망의 가치가 0 이라 손실은 타깃의 제곱이다. 루트 Q 는 0.2 다.
+    # 신경망의 가치가 0 이라 손실은 타깃의 제곱이다. 탐색 가치는 0.2 다.
     [
         (1.0, 0.0, 1.0),
         (1.0, 0.25, 0.64),  # 0.75 + 0.05
@@ -154,10 +154,10 @@ def test_each_short_value_has_its_own_squared_error() -> None:
         (-1.0, 1.0, 0.04),
     ],
 )
-def test_the_value_target_mixes_the_result_with_the_root_value(
+def test_the_value_target_mixes_the_result_with_the_search_value(
     result: float, mix: float, loss: float
 ) -> None:
-    learned = sample(value=result, root_value=0.2)
+    learned = sample(value=result, search_value=0.2)
 
     assert losses_of([learned], value_mix=mix)["value"] == pytest.approx(loss)
     # 저장한 최종 결과는 그대로다.
@@ -239,14 +239,14 @@ def test_unused_heads_of_the_network_do_not_stop_the_training() -> None:
 # --- M5: 놀란 국면 -------------------------------------------------------------------------------
 
 
-def test_half_of_the_weight_follows_the_surprise_of_the_generation() -> None:
+def test_half_of_the_weight_follows_the_surprise_of_the_game() -> None:
     # 평균 2. 0.5 + 0.5 x (0, 1, 2)
     samples = [sample(surprise=surprise) for surprise in (0.0, 2.0, 4.0)]
 
     assert surprise_weights(samples, 0.5) == pytest.approx([0.5, 1.0, 1.5])
 
 
-def test_a_generation_without_surprise_is_learned_evenly() -> None:
+def test_a_game_without_surprise_is_learned_evenly() -> None:
     assert surprise_weights([sample(surprise=0.0)] * 3, 0.5) == [1.0, 1.0, 1.0]
 
 
@@ -322,6 +322,30 @@ def test_the_weights_are_measured_against_their_own_generation(tmp_path: Path) -
     share = (second == board).flatten(1).all(dim=1).float().mean().item()
     assert share == pytest.approx(3 / sizes[1], abs=0.03)
     assert bool((third == board).all())
+
+
+def test_the_weights_are_measured_against_their_own_game(tmp_path: Path) -> None:
+    """한 칸만 남은 판에서 시작한 대국은 놀란 정도가 0 이다. 세대의 평균에 대면 하나도 뽑히지
+    않지만, 자기 대국에 대면 무게 1 로 뽑힌다."""
+    game = TicTacToe()
+    nearly_full = game.initial_position()
+    for index in (0, 1, 2, 4, 3, 5, 7, 6):
+        nearly_full = game.apply_move(nearly_full, game.move_from_action_index(index))
+    starts = iter([None, nearly_full, nearly_full])
+    network = RecordingNetwork(game.action_space_size)
+
+    logger = run(
+        tmp_path,
+        small_config(surprise_fraction=1.0, batch_size=4000),
+        network=network,
+        start_position=lambda rng: next(starts) or game.initial_position(),
+    )
+
+    size = logger.records[0][1]["replay_buffer/samples"]
+    [learned] = network.learned
+    board = torch.from_numpy(game.encode(nearly_full))
+    share = (learned == board).flatten(1).all(dim=1).float().mean().item()
+    assert share == pytest.approx(2 / size, abs=0.03)
 
 
 def test_the_surprise_needs_the_gumbel_search() -> None:
@@ -407,7 +431,7 @@ def test_every_step_moves_the_average_including_the_batch_norm() -> None:
         for _ in range(8)
     ]
     optimizer = torch.optim.Adam(network.parameters(), lr=0.01)
-    average = WeightAverage(network, 0.9)
+    average = WeightAverage(network, 0.28)
     states = [copied(network)]
     for _ in range(3):
         train_steps(
@@ -426,12 +450,26 @@ def test_every_step_moves_the_average_including_the_batch_norm() -> None:
     for name, tensor in averaged.items():
         zero, one, two, three = (state[name] for state in states)
         if tensor.is_floating_point():
-            # 0.9^3, 0.1 x 0.9^2, 0.1 x 0.9, 0.1
-            expected = 0.729 * zero + 0.081 * one + 0.09 * two + 0.1 * three
-            torch.testing.assert_close(tensor, expected)
+            # 남기는 비율은 2/11, 3/12 = 1/4 이고, 셋째 4/13 은 0.28 보다 커서 0.28 이다.
+            first = 2 / 11 * zero + 9 / 11 * one
+            second = first / 4 + two * 3 / 4
+            torch.testing.assert_close(tensor, 0.28 * second + 0.72 * three)
         else:
             assert torch.equal(tensor, three)
     assert not same(dict(averaged), states[-1])
+
+
+def test_the_average_counts_the_steps_of_a_resumed_run() -> None:
+    network = torch.nn.Linear(1, 1)
+    start = copied(network)["weight"]
+    average = WeightAverage(network, 0.9, steps=2)
+    with torch.no_grad():
+        network.weight += 1.0
+
+    average.update()
+
+    # 셋째 스텝이라 남기는 비율은 4/13 이다.
+    torch.testing.assert_close(average.network.state_dict()["weight"], start + 9 / 13)
 
 
 AVERAGED = small_config(weight_average_decay=0.9, steps_per_generation=3)
@@ -490,9 +528,10 @@ def test_the_self_play_uses_the_average(tmp_path: Path) -> None:
     first, second = dict.fromkeys(WeightSpy.played)
     assert first == 1.0
     assert second == pytest.approx(weights(tmp_path, 1)["weight"].item())
-    # 한 스텝이 가중치를 약 0.1 움직이고 평균은 그 10분의 1 만 움직인다.
-    assert abs(second - 1.0) == pytest.approx(0.01, rel=0.1)
-    assert abs(raw_weights(tmp_path)["weight"].item() - 1.0) > 0.05
+    # 한 스텝이 가중치를 약 0.1 움직이고, 첫 스텝의 평균은 그 9/11 만 움직인다.
+    assert abs(second - 1.0) == pytest.approx(0.1 * 9 / 11, rel=0.05)
+    raw, averaged = raw_weights(tmp_path)["weight"], weights(tmp_path, 2)["weight"]
+    assert abs((raw - averaged).item()) > 1e-3
 
 
 def test_the_workers_play_with_the_average_too(tmp_path: Path) -> None:
