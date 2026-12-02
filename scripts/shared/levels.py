@@ -191,8 +191,11 @@ def load_levels(path: Path) -> LevelSet:
 LEVEL_NAME_STEP = 50
 
 
-def level_name(level: Level) -> str:
-    """대국 화면의 선택지 이름: `LEVEL_NAME_STEP` 단위로 반올림한 Elo 만 적는다."""
+def level_name(level: Level, *, top: bool = False) -> str:
+    """대국 화면의 선택지 이름: `LEVEL_NAME_STEP` 단위로 반올림한 Elo 만 적는다. 맨 위 단계
+    (`top`)는 정확한 Elo 에 "최고단계" 를 붙인다(소유자 결정, 2026-12-02)."""
+    if top:
+        return f"Elo {level.rating:.0f} (최고단계)"
     return f"Elo {round(level.rating / LEVEL_NAME_STEP) * LEVEL_NAME_STEP}"
 
 

@@ -57,6 +57,9 @@ TARGET = (40, 130, 70)
 # 상대 말 보기: 누른 상대 말의 칸과 그 말이 갈 수 있는 칸. 내 말(노랑·초록)과 가르려고 붉다.
 PEEKED = (226, 150, 138)
 PEEK_TARGET = (176, 40, 40)
+# 마우스 미리보기의 불투명도(0~255): 도착 칸의 둔 뒤 탑과, 출발 칸에 흐리게 남는 떠나는 말.
+PREVIEW_ALPHA = 150
+LEAVING_ALPHA = 60
 # 추천수 순위마다의 색과 표시. 1위부터다.
 ADVICE_COLORS = ((40, 90, 220), (200, 90, 20), (140, 50, 170))
 RANK_MARKS = ("①", "②", "③")
@@ -179,6 +182,8 @@ class App:
         self.seed = 0
         self.session: PlaySession | None = None
         self._opponent_due: int | None = None
+        self._hovered: int | None = None
+        """마우스가 올라간 칸. 판 밖이면 `None` 이다."""
         self.log_scroll = 0
         """기보에서 마지막 수부터 위로 올려 본 줄 수."""
         self._fonts: dict[int, pygame.font.Font] = {}
@@ -246,6 +251,37 @@ class App:
             typed = self.seed * 10 + int(text)
             if len(str(typed)) <= MAX_SEED_DIGITS:
                 self.seed = typed
+
+    def hover(self, point: tuple[int, int]) -> None:
+        """마우스가 `point` 로 움직였다."""
+        session = self.session
+        self._hovered = None if session is None else self._square_at(session, point)
+
+    @property
+    def preview_move(self) -> GungiMove | None:
+        """고른 내 말을 마우스가 올라간 갈 칸으로 옮기는 수. 잡기와 쌓기가 둘 다 되면 잡기다."""
+        session = self.session
+        if (
+            session is None
+            or session.selected is None
+            or session.choosing is not None
+            or self._hovered not in session.targets
+        ):
+            return None
+        moves = [
+            move
+            for move in session.game.legal_moves(session.position)
+            if move.source == session.selected and move.target == self._hovered
+        ]
+        return min(moves, key=lambda move: move.stack)
+
+    @property
+    def preview(self) -> GungiPosition | None:
+        """`preview_move` 를 둔 뒤의 국면. 화면에 투명하게 겹쳐 보인다."""
+        move = self.preview_move
+        if move is None or self.session is None:
+            return None
+        return self.session.game.apply_move(self.session.position, move)
 
     def scroll(self, lines: int) -> None:
         """기보를 `lines` 줄 위(지난 수)로 넘긴다. 음수면 아래로 간다."""
@@ -626,6 +662,8 @@ class App:
                 if not tower:
                     pygame.draw.circle(surface, mark, rect.center, rect.width // 8)
 
+        self._draw_preview(surface, session)
+
         # 추천수: 순위마다 색을 달리해 출발 칸에 테두리, 도착 칸에 순위·옮길 말·확률을 적는다.
         # 같은 칸이 여럿에 걸리면 높은 순위의 것만 그린다.
         bordered: set[int] = set()
@@ -676,6 +714,29 @@ class App:
         pygame.draw.line(surface, TEXT, (middle, bar.top - 4), (middle, bar.bottom + 3), 2)
         self._write(surface, left, 20, TEXT, midright=(bar.left - 10, STANDING_TOP))
         self._write(surface, right, 20, TEXT, midleft=(bar.right + 10, STANDING_TOP))
+
+    def _draw_preview(self, surface: pygame.Surface, session: PlaySession) -> None:
+        """마우스 미리보기: 도착 칸을 비우고 수를 둔 뒤의 탑을 반투명하게 그린다. 출발 칸은
+        비우고 떠나는 말을 흐리게 남긴다."""
+        move = self.preview_move
+        after = self.preview
+        if move is None or after is None:
+            return
+        game = session.game
+        drawn = (
+            (move.source, SELECTED, game.tower(session.position, move.source), LEAVING_ALPHA),
+            (move.target, CELL, game.tower(after, move.target), PREVIEW_ALPHA),
+        )
+        for square, color, tower, alpha in drawn:
+            rect = self.square_rect(square)
+            pygame.draw.rect(surface, color, rect)
+            pygame.draw.rect(surface, CELL_BORDER, rect, 1)
+            ghost = pygame.Surface(rect.size, pygame.SRCALPHA)
+            self._draw_tower(ghost, tower, ghost.get_rect())
+            ghost.set_alpha(alpha)
+            surface.blit(ghost, rect.topleft)
+        target = self.square_rect(move.target)
+        pygame.draw.rect(surface, TARGET, target.inflate(-6, -6), 4, border_radius=8)
 
     def _draw_tower(self, surface: pygame.Surface, tower: TowerView, cell: pygame.Rect) -> None:
         """위 말을 크게 위에, 아래 말을 작게 그 밑에 그린다."""
@@ -782,6 +843,8 @@ def run(app: App) -> None:
                     return
                 if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     app.click(event.pos)
+                elif event.type == pygame.MOUSEMOTION:
+                    app.hover(event.pos)
                 elif event.type == pygame.MOUSEWHEEL:
                     app.scroll(event.y)
                 elif event.type == pygame.KEYDOWN:

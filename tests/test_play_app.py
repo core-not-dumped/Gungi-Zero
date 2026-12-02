@@ -26,6 +26,7 @@ from ui.app import (
     Puzzle,
     PuzzleBook,
 )
+from ui.session import PlaySession
 
 
 @pytest.fixture(autouse=True)
@@ -760,3 +761,73 @@ def test_a_new_position_stops_refining_the_old_one() -> None:
         assert stages[0] == stopped
     finally:
         app.close()
+
+
+# 마우스 미리보기: 고른 말을 갈 칸에 올리면 둔 뒤의 모습을 투명하게 보인다.
+
+
+def hover_square(app: App, name: str) -> None:
+    assert app.session is not None
+    square = app.session.game.parse_move(f"{name}-{name}").source
+    app.hover(app.square_rect(square).center)
+
+
+def test_hovering_a_target_of_the_selected_piece_previews_the_move() -> None:
+    app = new_app()
+    press(app, "대국 시작")
+    assert app.session is not None
+    game, start = app.session.game, app.session.position
+
+    click_square(app, "b1")
+    hover_square(app, "b2")
+
+    assert app.preview == game.apply_move(start, game.parse_move("b1-b2"))
+    draw(app)
+    # 보기만 했을 뿐 국면은 그대로다.
+    assert app.session.position == start
+
+
+def test_there_is_no_preview_without_a_selected_piece_or_off_its_targets() -> None:
+    app = new_app()
+    press(app, "대국 시작")
+    hover_square(app, "b2")
+    assert app.preview is None
+
+    click_square(app, "b1")
+    hover_square(app, "c4")
+    assert app.preview is None
+    app.hover((0, 0))
+    assert app.preview is None
+
+
+def test_a_square_open_to_capture_and_stack_previews_the_capture() -> None:
+    app = new_app()
+    press(app, "사람")
+    press(app, "대국 시작")
+    game = VARIANTS[0][1]
+    # c2 의 ▲兵 이 c3 의 ▽兵 을 잡거나 그 위에 쌓을 수 있다.
+    position = game.parse("""\
+     a       b       c
+ 4   .      ▽帥     ▽大
+ 3   .       .      ▽兵
+ 2   .       .      ▲兵
+ 1  ▲大     ▲帥      .
+차례: ▲   ply: 0
+""")
+    app.session = PlaySession(game, position=position)
+
+    click_square(app, "c2")
+    hover_square(app, "c3")
+
+    assert app.preview == game.apply_move(position, game.parse_move("c2-c3"))
+    draw(app)
+
+
+def test_there_is_no_preview_on_the_opponents_turn() -> None:
+    app = new_app()
+    press(app, "대국 시작")
+    click_square(app, "b1")
+    click_square(app, "b2")
+    assert app.session is not None and app.session.opponent_to_move
+    hover_square(app, "a2")
+    assert app.preview is None

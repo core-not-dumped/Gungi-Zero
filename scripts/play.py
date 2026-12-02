@@ -36,8 +36,11 @@ def random_opponent(game: Gungi, seed: int) -> Opponent:
     return RandomAI(game, seed).choose
 
 
-def level_options(directory: Path) -> dict[str, list[tuple[str, OpponentFactory]]]:
-    """저장한 난이도 단계를 화면의 판마다의 선택지로. 파일이 없는 판은 빠진다."""
+def level_options(
+    directory: Path, device: str = "cpu"
+) -> dict[str, list[tuple[str, OpponentFactory]]]:
+    """저장한 난이도 단계를 화면의 판마다의 선택지로. 파일이 없는 판은 빠진다. 신경망은
+    `device` 에서 둔다."""
     found = {
         variant: path
         for variant, game in LEVEL_GAMES.items()
@@ -54,16 +57,17 @@ def level_options(directory: Path) -> dict[str, list[tuple[str, OpponentFactory]
         levels = load_levels(path)
         setup = SETUPS[levels.game]
         options: list[tuple[str, OpponentFactory]] = [("Elo 0", random_opponent)]
-        # 단계 파일은 점수 순이다 (`scripts.make_levels`).
+        # 단계 파일은 점수 순이다 (`scripts.make_levels`). 마지막이 맨 위 단계다.
         for level in levels.levels:
-            options.append((level_name(level), opponent_factory(setup, level)))
+            name = level_name(level, top=level is levels.levels[-1])
+            options.append((name, opponent_factory(setup, level, device=device)))
         offered[variant] = options
     return offered
 
 
-def advisors(directory: Path) -> dict[str, Advisor]:
+def advisors(directory: Path, device: str = "cpu") -> dict[str, Advisor]:
     """난이도 단계의 가장 강한 신경망으로 판마다의 AI 추천수와 형세. 단계 파일이 없는 판은
-    빠진다."""
+    빠진다. 신경망은 `device` 에서 둔다."""
     found = {
         variant: path
         for variant, game in LEVEL_GAMES.items()
@@ -79,7 +83,11 @@ def advisors(directory: Path) -> dict[str, Advisor]:
     for variant, path in found.items():
         levels = load_levels(path)
         advise = advisor(
-            SETUPS[levels.game], levels, simulations=ADVICE_SIMULATIONS, every=ADVICE_EVERY
+            SETUPS[levels.game],
+            levels,
+            simulations=ADVICE_SIMULATIONS,
+            every=ADVICE_EVERY,
+            device=device,
         )
         if advise is not None:
             offered[variant] = advise
@@ -120,6 +128,13 @@ def puzzle_books(path: Path, solution: Path) -> dict[str, PuzzleBook]:
     return {VARIANTS[0][0]: PuzzleBook(tiers)}
 
 
+def default_device() -> str:
+    """CUDA 가 있으면 cuda. torch 는 쓸 때 읽는다."""
+    import torch
+
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="pygame 대국 화면")
     parser.add_argument(
@@ -129,10 +144,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--puzzles", type=Path, default=Path("puzzles/nano-gungi.json"), help="묘수풀이 파일"
     )
     parser.add_argument("--solution", type=Path, default=Path("solutions/nano-gungi.pickle"))
+    parser.add_argument(
+        "--device",
+        help="신경망 상대와 추천수를 두는 장치. 기본은 CUDA 가 있으면 cuda, 없으면 cpu "
+        "(미니 Gumbel 800번은 한 수에 CPU 11초, GPU 1초, 2026-12-02)",
+    )
     args = parser.parse_args(argv)
-    levels = level_options(args.levels)
+    device = args.device or default_device()
+    levels = level_options(args.levels, device)
     puzzles = puzzle_books(args.puzzles, args.solution)
-    advice = advisors(args.levels)
+    advice = advisors(args.levels, device)
     run(App(VARIANTS, OPPONENT_NAME, random_opponent, levels, puzzles, advice))
     return 0
 

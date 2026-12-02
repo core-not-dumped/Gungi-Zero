@@ -181,6 +181,11 @@ def test_a_level_is_named_by_its_rating_rounded_to_fifty() -> None:
     assert level_name(Level(888.5, "perfect", "s.pickle")) == "Elo 900"
 
 
+def test_the_top_level_is_named_by_its_exact_rating() -> None:
+    assert level_name(level(1671.7), top=True) == "Elo 1672 (최고단계)"
+    assert level_name(Level(888.4, "perfect", "s.pickle"), top=True) == "Elo 888 (최고단계)"
+
+
 def test_an_opponent_plays_legal_moves_from_a_saved_checkpoint(tmp_path: Path) -> None:
     game = SETUP.game
     torch.manual_seed(0)
@@ -233,7 +238,8 @@ def test_the_play_screen_offers_random_first_then_the_saved_levels(tmp_path: Pat
     checkpoint = tmp_path / "generation-0001.pt"
     torch.save(network.state_dict(), checkpoint)
     path = tmp_path / "nano-gungi.json"
-    save_levels(LevelSet("nano-gungi", (level(201.4, 2, str(checkpoint)),)), path)
+    levels = (level(201.4, 2, str(checkpoint)), level(388.6, 2, str(checkpoint)))
+    save_levels(LevelSet("nano-gungi", levels), path)
 
     offered = level_options(tmp_path)
 
@@ -241,7 +247,8 @@ def test_the_play_screen_offers_random_first_then_the_saved_levels(tmp_path: Pat
     assert list(offered) == ["나노 3x4"]
     options = offered["나노 3x4"]
 
-    assert [name for name, _ in options] == ["Elo 0", "Elo 200"]
+    # 맨 위 단계만 정확한 점수와 "최고단계" 를 적는다.
+    assert [name for name, _ in options] == ["Elo 0", "Elo 200", "Elo 389 (최고단계)"]
 
 
 def test_without_a_level_file_the_play_screen_has_no_levels(tmp_path: Path) -> None:
