@@ -4,9 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import optuna
 import pytest
 
-import optuna
 from scripts import optimize
 from scripts.optimize import (
     FIRST_TRIALS,

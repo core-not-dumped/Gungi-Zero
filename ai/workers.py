@@ -27,7 +27,7 @@ import torch
 from ai.batched import EvaluationCache
 from ai.graphed import GraphedNetwork
 from ai.network import Network
-from ai.self_play import SelfPlayResult, play_self_play_episodes
+from ai.self_play import SelfPlayer, SelfPlayResult, play_self_play_episodes
 from games.base import Game, MoveT, PositionT
 
 if TYPE_CHECKING:
@@ -76,8 +76,9 @@ def play_generation(
     config: TrainingConfig,
     games: Iterable[tuple[int, PositionT | None]],
     device: torch.device | str,
+    player: SelfPlayer = play_self_play_episodes,
 ) -> tuple[list[SelfPlayResult[PositionT, MoveT]], EvaluationStats]:
-    """이 프로세스에서 `games` 를 모두 둔다. `network` 는 `device` 에 있고 평가 모드다.
+    """이 프로세스에서 `player` 로 `games` 를 모두 둔다. `network` 는 `device` 에 있고 평가 모드다.
 
     답 기억과 CUDA graph 는 가중치가 그대로인 이 호출 안에서만 쓴다.
     """
@@ -86,7 +87,7 @@ def play_generation(
         evaluator = GraphedNetwork(evaluator, game.tensor_shape, config.parallel_games, device)
     counted = _Counted(evaluator)
     cache = EvaluationCache(config.evaluation_cache) if config.evaluation_cache else None
-    results = play_self_play_episodes(
+    results = player(
         game,
         counted,
         config.self_play,
@@ -108,7 +109,8 @@ class SelfPlayWorkers(Generic[PositionT, MoveT]):
     """자가 대국을 두는 작업자들. `with` 로 쓰고, 나오면 작업자를 모두 닫는다.
 
     `config.self_play_workers` 가 1 이면 프로세스를 띄우지 않고 이 프로세스에서 둔다. 평가 장치는
-    `config.self_play_device`, 없으면 `network` 가 있는 `device` 다.
+    `config.self_play_device`, 없으면 `network` 가 있는 `device` 다. `player` 는 자가 대국을 두는
+    쪽이고 `config.self_play_engine` 에 맞는 것을 부르는 쪽이 고른다. 없으면 Python 이다.
     """
 
     def __init__(
@@ -118,7 +120,11 @@ class SelfPlayWorkers(Generic[PositionT, MoveT]):
         config: TrainingConfig,
         *,
         device: torch.device | str = "cpu",
+        player: SelfPlayer | None = None,
     ) -> None:
+        if player is None and config.self_play_engine != "python":
+            raise ValueError(f"자가 대국을 둘 쪽을 넘겨야 한다: {config.self_play_engine}")
+        self._player = player or play_self_play_episodes
         self._game = game
         self._network = network
         self._config = config
@@ -153,6 +159,7 @@ class SelfPlayWorkers(Generic[PositionT, MoveT]):
                         template,
                         config,
                         str(self._evaluation_device),
+                        self._player,
                     ),
                     daemon=True,
                 )
@@ -184,7 +191,7 @@ class SelfPlayWorkers(Generic[PositionT, MoveT]):
                 self._local.load_state_dict(self._network.state_dict())
                 network = self._local
             return play_generation(
-                self._game, network, self._config, games, self._evaluation_device
+                self._game, network, self._config, games, self._evaluation_device, self._player
             )
 
         if self._playing:
@@ -269,6 +276,7 @@ def _work(
     network: torch.nn.Module,
     config: TrainingConfig,
     device: str,
+    player: SelfPlayer,
 ) -> None:
     """작업자 하나. 가중치를 받을 때마다 대국 묶음에서 끝나는 대로 다음 대국을 가져가 둔다."""
     torch.set_num_threads(WORKER_THREADS)
@@ -277,7 +285,9 @@ def _work(
         try:
             network.load_state_dict(state)
             numbers: list[int] = []
-            results, stats = play_generation(game, network, config, _pulled(tasks, numbers), device)
+            results, stats = play_generation(
+                game, network, config, _pulled(tasks, numbers), device, player
+            )
             connection.send((list(zip(numbers, results, strict=True)), stats))
         except BaseException as error:
             trace = traceback.format_exc()

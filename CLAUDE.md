@@ -43,6 +43,13 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 - `uv run python -m scripts.nano_trials` — 풀이에서 시험 판을 뽑아 층마다의 개수와 지문을 찍는다. 층·개수·시드를 바꾸면 ADR 을 고친다.
 - `engine/`, `games/mini_gungi.py`·`nano_gungi.py`, `eval/`(solver·완벽한 상대·시험 판), `scripts/solve_nano.py`·`nano_trials.py`·`shared/solution.py`·`shared/trials.py` 를 바꾸면 `-m from_scratch` 를 다시 돌린다. CI 는 나노 군의를 풀지 않는다.
 
+### Rust 자가 대국 (6단계, ADR-0012)
+
+- `uv run python -m scripts.build_rust` — 컴파일한 모듈 `gungi_rust` 를 빌드해 지금의 파이썬 환경에 넣는다(Windows·리눅스 같은 명령). Rust(`rust-toolchain.toml` 의 버전)와 maturin(`uv tool install maturin==1.16.0`)이 있어야 하고, 설치한 stable 이 같은 버전이면 그것을 쓴다. `--offline` 은 crate 를 내려받지 않는다. `uv sync` 는 이 모듈을 지우므로 다시 빌드한다(`uv run` 은 지우지 않는다).
+- `scripts.train --self-play-engine rust` 로 고른다. 기본은 Python 이고, 군의의 Gumbel 자가 대국만 Rust 로 둔다. 같은 시드·같은 신경망에서 같은 수를 둔다. `TrainingConfig.self_play_engine` 이 학습 기록에 남고 엔진을 바꾸면 이어 하지 못한다(기본은 해시에 넣지 않아 예전 `resume.pt` 를 이을 수 있다). PUCT·틱택토·채점·대국 화면은 Python 이다.
+- **규칙·신경망 입력·Gumbel 탐색·답 기억은 Python 과 `rust/` 두 곳에 있다.** `engine/rules.py`·`engine/position.py`·`games/mini_gungi.py`·`ai/gumbel.py`·`ai/self_play.py`·`ai/batched.py` 의 계산을 바꾸면 `rust/src/` 도 함께 고치고 다시 빌드해 `tests/test_native.py` 를 돌린다. 이 테스트는 모듈이 없으면 로컬에서 건너뛰고 CI 에서는 실패한다. 사거리 표와 변형 설정은 Python 이 넘기므로 `engine/movement.py` 만 고친다.
+- `scripts.benchmark --method gumbel --engine python rust` 로 속도를 견준다. 미니(B 1020세대, 탐색 40, 200판)의 자가 대국은 작업자 2 에서 16.8 → 3.5초였고, Rust 는 작업자 1 이 더 빠르다(2.8초). 그 뒤 CUDA graph 를 판 수별(8·16·32·64)로 나눠 작업자 1 이 2.4초다 (`docs/speedup.md`).
+
 ### 탐색 방식 (4단계)
 
 - 탐색 방식은 PUCT(`ai/mcts.py`)와 Gumbel(`ai/gumbel.py`, mctx `gumbel_muzero_policy` 와 같은 계산)이다. 자가 대국은 `SelfPlayConfig.gumbel` 이 있으면 Gumbel 이고, 루트 노이즈·`exploration_moves` 와 함께 쓰면 만들 때 `ValueError` 다. `scripts.shared.setups.with_method` 가 게임 설정을 Gumbel 로 바꾼다. 게임마다의 하이퍼파라미터는 모두 PUCT 이고, Gumbel 고유 값(`GUMBEL`, 평가용 `EVALUATION_GUMBEL` 은 노이즈 0)은 `scripts/shared/hyperparameters.py` 한 곳에 있다.
@@ -64,6 +71,7 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 
 - `ai/` 가 아는 게임 모듈은 `games.base` 뿐이다. 게임을 고르는 합성 루트는 `scripts/` 다.
 - `scripts/` 바로 아래에는 실행하는 명령만 둔다. 명령끼리는 import 하지 않고, 함께 쓰는 코드는 `scripts/shared/` 에 둔다 (import 경계 테스트가 확인한다).
+- `native/`(Rust 자가 대국을 Python 에서 쓰는 코드)를 import 하는 것은 `scripts/` 와 테스트뿐이고, 컴파일한 모듈 `gungi_rust` 는 `native/` 만 안다. `ai/` 는 자가 대국을 두는 쪽(`ai.self_play.SelfPlayer`)을 주입받는다 (ADR-0012).
 - `eval/`(재는 쪽: 완벽한 상대, 대국 승률, 진단)은 `ai/` 와 `games.base` 만 쓴다. `ai/` 는 `eval/` 을 모른다.
 - `engine/` 은 표준 라이브러리와 자기 자신만 쓰는 순수 Python 이다.
 - `ui/` 는 합법수와 결과를 게임 어댑터에 묻는다.

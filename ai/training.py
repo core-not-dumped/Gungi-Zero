@@ -30,10 +30,19 @@ from ai.checkpoint import (
 from ai.logger import Logger
 from ai.losses import batch_losses, check_heads
 from ai.network import AuxiliaryHeads
-from ai.self_play import SampleExtras, SelfPlayConfig, SelfPlayResult, TrainingSample
+from ai.self_play import (
+    SampleExtras,
+    SelfPlayConfig,
+    SelfPlayer,
+    SelfPlayResult,
+    TrainingSample,
+)
 from ai.weight_average import WeightAverage
 from ai.workers import SelfPlayWorkers
 from games.base import Game, MoveT, Outcome, PositionT
+
+# 자가 대국을 두는 쪽의 이름. 첫 번째가 기본이다.
+SELF_PLAY_ENGINES = ("python", "rust")
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +72,8 @@ class TrainingConfig:
     self_play_workers: int = 1
     # 자가 대국의 신경망 평가 장치. 없으면 학습 장치다.
     self_play_device: str | None = None
+    # 자가 대국을 두는 쪽의 이름. 두는 수는 같다 (ADR-0012). 그 구현은 `train` 에 주입한다.
+    self_play_engine: str = "python"
 
     # 아래는 켜고 끄는 학습 방법이다 (`.scratch/training-methods`). 모두 꺼져 있으면 AlphaZero 의
     # 기본 학습이다.
@@ -100,6 +111,10 @@ class TrainingConfig:
         for name in counts:
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} 은 1 이상이다: {getattr(self, name)}")
+        if self.self_play_engine not in SELF_PLAY_ENGINES:
+            raise ValueError(f"모르는 자가 대국 엔진이다: {self.self_play_engine!r}")
+        if self.self_play_engine == "rust" and self.self_play.gumbel is None:
+            raise ValueError("Rust 자가 대국은 Gumbel 만 둔다")
         if self.evaluation_cache < 0:
             raise ValueError(f"evaluation_cache 는 0 이상이다: {self.evaluation_cache}")
         for name in ("soft_policy_weight", "opponent_policy_weight", "short_value_weight"):
@@ -189,6 +204,7 @@ def train(
     resume: bool = False,
     config_hash: str = "",
     logger_run_id: str | None = None,
+    player: SelfPlayer | None = None,
 ) -> None:
     """`network`(`Network` 프로토콜을 따르는 모듈)를 `generations` 세대 학습시킨다.
 
@@ -219,6 +235,9 @@ def train(
     바꾸면 평가를 묶는 크기가 달라져 부동소수점 끝자리부터 갈릴 수 있다. `self_play_workers` 는
     대국마다의 시드와 시작 국면을 바꾸지 않는다 — 판을 따로따로 평가하는 신경망이면 같은 결과이고,
     실제 신경망은 작업자마다 묶는 크기가 달라 끝자리가 갈릴 수 있다.
+
+    `player` 는 자가 대국을 두는 쪽이고 `config.self_play_engine` 에 맞는 것을 부르는 쪽이 고른다.
+    없으면 Python 이다.
 
     작업자 프로세스는 처음에 띄워 학습 내내 쓰고, 끝나거나 예외로 멈추면 닫는다.
     """
@@ -260,7 +279,7 @@ def train(
     # 세대마다 학습 샘플을 뽑는 무게. `buffer` 와 같은 순서이고, 고르게 뽑으면 비어 있다.
     buffer_weights: deque[list[float]] = deque(maxlen=config.buffer_generations)
 
-    with SelfPlayWorkers(game, published, config, device=device) as workers:
+    with SelfPlayWorkers(game, published, config, device=device, player=player) as workers:
         for generation in range(first, generations + 1):
             published.eval()
             games = draw_games(rng, config.episodes_per_generation, start_position)

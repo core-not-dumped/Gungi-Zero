@@ -9,7 +9,8 @@ from __future__ import annotations
 import random
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Generic
+from itertools import pairwise
+from typing import Any, Generic, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -141,16 +142,37 @@ class SelfPlayResult(Generic[PositionT, MoveT]):
 
 
 @dataclass(frozen=True, eq=False)
-class _Turn:
+class Turn(Generic[PositionT]):
     """나중에야 아는 것(가치 타깃, 다음 수의 정책 타깃)이 빠진 학습 샘플."""
 
-    player: Player
+    position: PositionT
     board: npt.NDArray[np.float32]
     legal_mask: npt.NDArray[np.bool_]
     policy: npt.NDArray[np.float32]
     # 둔 쪽 시점이다.
     search_value: float
     surprise: float | None
+
+
+class SelfPlayer(Protocol):
+    """자가 대국 여러 판을 두는 쪽. `play_self_play_episodes` 와 같은 모양이고 같은 결과를 낸다.
+
+    합성 루트가 골라 `ai.training.train` 에 주입한다 (ADR-0012). 작업자 프로세스에 보내므로
+    pickle 할 수 있어야 한다.
+    """
+
+    def __call__(
+        self,
+        game: Game[PositionT, MoveT],
+        network: Network,
+        config: SelfPlayConfig,
+        games: Iterable[tuple[int, PositionT | None]],
+        *,
+        parallel: int,
+        device: torch.device | str = "cpu",
+        cache: EvaluationCache | None = None,
+        extras: SampleExtras = NO_EXTRAS,
+    ) -> list[SelfPlayResult[PositionT, MoveT]]: ...
 
 
 def play_self_play_episode(
@@ -222,24 +244,19 @@ def _episode_steps(
     rng = random.Random(seed)
     position = game.initial_position() if start is None else start
     moves: list[MoveT] = []
-    turns: list[_Turn] = []
-    # `replies[i]` 는 `turns[i + 1]` 의 정책 타깃을 `turns[i]` 의 프레임으로 옮긴 것이다.
-    replies: list[SparsePolicy] = []
-    previous: PositionT | None = None
+    turns: list[Turn[PositionT]] = []
     while (outcome := game.outcome(position)) is None:
         result = yield from search.search_steps(position)
         # `canonical` 은 후수 차례에서 비싸서 부르지 않는다. `encode` 는 원래 국면에 바로 부르고
         # 마스크는 합법수의 인덱스를 옮겨 만든다.
         legal_mask = np.zeros(game.action_space_size, dtype=bool)
         legal_mask[canonical_action_indices(game, position, result.moves)] = True
-        if extras.opponent_policy and previous is not None:
-            replies.append(_seen_from(game, previous, position, result.policy))
         # Gumbel 은 탐색이 정한 수를 두어 temperature 를 보지 않는다.
         temperature = 1.0 if len(moves) < config.exploration_moves else 0.0
         move = result.select_move(temperature, rng)
         turns.append(
-            _Turn(
-                position.player,
+            Turn(
+                position,
                 game.encode(position),
                 legal_mask,
                 result.policy,
@@ -248,16 +265,33 @@ def _episode_steps(
             )
         )
         moves.append(move)
-        previous = position
         position = game.apply_move(position, move)
+    return finished_episode(game, turns, tuple(moves), position, outcome, extras)
 
+
+def finished_episode(
+    game: Game[PositionT, MoveT],
+    turns: Sequence[Turn[PositionT]],
+    moves: tuple[MoveT, ...],
+    final_position: PositionT,
+    outcome: Outcome,
+    extras: SampleExtras,
+) -> SelfPlayResult[PositionT, MoveT]:
+    """끝난 대국의 수마다의 기록에 나중에야 아는 것을 채운다."""
+    # `replies[i]` 는 `turns[i + 1]` 의 정책 타깃을 `turns[i]` 의 프레임으로 옮긴 것이다.
+    replies: list[SparsePolicy] = []
+    if extras.opponent_policy:
+        replies = [
+            _seen_from(game, turn.position, following.position, following.policy)
+            for turn, following in pairwise(turns)
+        ]
     ahead = [_short_values(turns, outcome, horizon) for horizon in extras.short_value_horizons]
     samples = tuple(
         TrainingSample(
             turn.board,
             turn.legal_mask,
             turn.policy,
-            value_for(outcome, turn.player),
+            value_for(outcome, turn.position.player),
             opponent_policy=replies[number] if number < len(replies) else None,
             short_values=tuple(values[number] for values in ahead),
             search_value=turn.search_value if extras.search_value else None,
@@ -265,7 +299,7 @@ def _episode_steps(
         )
         for number, turn in enumerate(turns)
     )
-    return SelfPlayResult(Episode(tuple(moves), position, outcome), samples)
+    return SelfPlayResult(Episode(moves, final_position, outcome), samples)
 
 
 def _seen_from(
@@ -285,7 +319,7 @@ def _seen_from(
     return SparsePolicy(np.array(moved, dtype=np.int32), policy[nonzero])
 
 
-def _short_values(turns: Sequence[_Turn], outcome: Outcome, horizon: float) -> list[float]:
+def _short_values(turns: Sequence[Turn[Any]], outcome: Outcome, horizon: float) -> list[float]:
     """수마다 짧은 시야의 가치: `(1-λ) Σ λ^k V(k수 뒤)`, 대국이 끝난 뒤의 몫은 최종 결과다.
 
     V 는 탐색 가치, λ 는 `1 - 1/horizon` 이고 값은 그 수를 둔 쪽 시점이다. 뒤에서부터
@@ -295,7 +329,8 @@ def _short_values(turns: Sequence[_Turn], outcome: Outcome, horizon: float) -> l
     values: list[float] = []
     value, player = value_for(outcome, Player.FIRST), Player.FIRST
     for turn in reversed(turns):
-        ahead = value if turn.player is player else -value
-        value, player = (1 - decay) * turn.search_value + decay * ahead, turn.player
+        mover = turn.position.player
+        ahead = value if mover is player else -value
+        value, player = (1 - decay) * turn.search_value + decay * ahead, mover
         values.append(value)
     return values[::-1]

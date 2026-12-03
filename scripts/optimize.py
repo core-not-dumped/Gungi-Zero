@@ -47,11 +47,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import optuna
 import torch
 from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
 
-import optuna
 from ai.checkpoint import checkpoint_path
 from scripts.shared.dev_trials import DEV_CACHE, cached_dev_trials
 from scripts.shared.grading import grade_trials

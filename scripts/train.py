@@ -12,6 +12,8 @@ uv run python -m scripts.train --game mini-gungi --generations 800 --device cuda
 하이퍼파라미터는 `scripts.shared.overrides` 의 이름을 옵션으로 덮어쓴다(밑줄은 `-`). 탐색 방식을
 바꾼 설정 위에 덮어쓴다. `--c-scale` 은 자가 대국의 Gumbel 에만 쓰고 평가 대국
 (`EVALUATION_GUMBEL`)은 그대로다. `--self-play-workers` 는 자가 대국 작업자 수다.
+`--self-play-engine rust` 는 자가 대국을 Rust 로 둔다(군의의 Gumbel 만, ADR-0012). 두는 수는 같다.
+먼저 `uv run python -m scripts.build_rust` 로 빌드한다.
 
 uv run python -m scripts.train --game mini-gungi --method gumbel --blocks 4 --channels 64 \
     --learning-rate 0.0025 --steps-per-generation 250 --simulations 40 --buffer-generations 40 \
@@ -43,7 +45,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from ai.logger import Logger, MemoryLogger
-from ai.training import ResumeError
+from ai.training import SELF_PLAY_ENGINES, ResumeError
+from native.rules import RustModuleMissing
+from scripts.shared.engines import self_player
 from scripts.shared.loggers import (
     PrintingLogger,
     TeeLogger,
@@ -76,6 +80,9 @@ def chosen_setup(args: argparse.Namespace) -> GameSetup:
     if args.self_play_workers is not None:
         training = replace(setup.training, self_play_workers=args.self_play_workers)
         setup = replace(setup, training=training)
+    if args.self_play_engine is not None:
+        training = replace(setup.training, self_play_engine=args.self_play_engine)
+        setup = replace(setup, training=training)
     return setup
 
 
@@ -98,6 +105,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--wandb", choices=("online", "offline", "disabled"), default="disabled")
     parser.add_argument("--wandb-name", help="wandb run 이름. 없으면 wandb 가 짓는다")
     parser.add_argument("--self-play-workers", type=int, help="자가 대국 작업자 프로세스 수")
+    parser.add_argument(
+        "--self-play-engine",
+        choices=SELF_PLAY_ENGINES,
+        help=f"자가 대국을 두는 쪽. 기본은 {SELF_PLAY_ENGINES[0]}",
+    )
     for name in _OVERRIDE_OPTIONS:
         parser.add_argument(
             f"--{name.replace('_', '-')}", type=OVERRIDABLE[name], help="이 값을 덮어쓴다"
@@ -109,7 +121,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--resume 은 이을 --checkpoint-dir 이 있어야 한다")
     try:
         setup = chosen_setup(args)
-    except ValueError as error:
+        self_player(setup.game, setup.training)
+    except (ValueError, RustModuleMissing) as error:
         parser.error(str(error))
 
     directory = args.checkpoint_dir or new_checkpoint_dir(args.game, args.seed)

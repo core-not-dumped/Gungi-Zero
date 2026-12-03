@@ -2,6 +2,7 @@
 
 uv run python -m scripts.benchmark [--game nano-gungi] [--workers 4] [--profile]
 uv run python -m scripts.benchmark --method puct gumbel
+uv run python -m scripts.benchmark --method gumbel --engine python rust
 
 나노 군의는 학습된 체크포인트(`nano-long` 660세대), 미니 군의는 고정 시드로 만든 학습하지 않은
 신경망(`--mini-checkpoint` 로 바꾼다)으로 둔다. 시작 국면과 대국의 시드는 학습과 같은 방식
@@ -15,6 +16,7 @@ uv run python -m scripts.benchmark --method puct gumbel
 
 작업자 수의 기본은 학습 설정(`self_play_workers`)이다. 탐색 방식(`--method`)의 기본은 PUCT 이고,
 Gumbel 은 같은 탐색 횟수에서 루트 노이즈와 temperature 수만 Gumbel 고유 값으로 바꾼다.
+`--engine` 은 자가 대국을 두는 쪽(Python, Rust)이고 Rust 는 Gumbel 만 둔다.
 
 측정은 컴퓨터를 비워 두고 한다. 다른 프로그램이 돌면 몇십 % 흔들린다.
 """
@@ -37,8 +39,9 @@ import torch
 
 from ai.checkpoint import load_network
 from ai.resnet import ResNet
-from ai.training import TrainingConfig, draw_games, seed_everything, train_steps
+from ai.training import SELF_PLAY_ENGINES, TrainingConfig, draw_games, seed_everything, train_steps
 from ai.workers import SelfPlayWorkers
+from scripts.shared.engines import self_player
 from scripts.shared.self_play_starts import self_play_start
 from scripts.shared.setups import SEARCH_METHODS, SETUPS, GameSetup, with_method
 
@@ -50,12 +53,14 @@ GAMES_SEED = 0
 
 # 프로파일의 몫. 파일 경로(또는 내장 함수 이름)로 나눈다. 앞의 것부터 맞춰 본다.
 PARTS: tuple[tuple[str, Callable[[str], bool]], ...] = (
+    ("rust", lambda where: "gungi_rust" in where),
     ("rules", lambda where: "/engine/" in where),
     ("mcts", lambda where: where.endswith(("/ai/mcts.py", "/ai/gumbel.py"))),
     ("adapter", lambda where: "/games/" in where),
     ("torch", lambda where: "torch" in where),
 )
 PART_NAMES = {
+    "rust": "Rust",
     "rules": "룰 엔진",
     "mcts": "MCTS 트리",
     "adapter": "게임 어댑터",
@@ -113,11 +118,17 @@ def _train_once(bench: Bench, samples: list[Any], device: str) -> float:
     return time.perf_counter() - started
 
 
+def _workers(bench: Bench, device: str) -> SelfPlayWorkers[Any, Any]:
+    player = self_player(bench.setup.game, bench.config)
+    return SelfPlayWorkers(
+        bench.setup.game, bench.network, bench.config, device=device, player=player
+    )
+
+
 def measure(bench: Bench, *, repeats: int, device: str) -> dict[str, Any]:
     """`repeats` 번 두고 학습해 가장 빠른 값과 세대의 통계."""
     started = time.perf_counter()
-    workers = SelfPlayWorkers(bench.setup.game, bench.network, bench.config, device=device)
-    with workers:
+    with _workers(bench, device) as workers:
         startup = time.perf_counter() - started
         self_play: list[float] = []
         training: list[float] = []
@@ -162,7 +173,7 @@ def profile(bench: Bench, *, device: str) -> dict[str, Any]:
     """한 세대와 그 학습을 cProfile 로 재어 몫을 낸다."""
     if bench.config.self_play_workers != 1:
         raise ValueError("프로파일은 작업자 프로세스 안을 보지 못한다. --workers 1 로 돈다")
-    with SelfPlayWorkers(bench.setup.game, bench.network, bench.config, device=device) as workers:
+    with _workers(bench, device) as workers:
         playing = cProfile.Profile()
         results, _ = playing.runcall(workers.play, bench.games)
     samples = [sample for result in results for sample in result.samples]
@@ -177,20 +188,21 @@ def profile(bench: Bench, *, device: str) -> dict[str, Any]:
 def render_table(rows: Sequence[dict[str, Any]]) -> str:
     """측정마다 한 줄의 마크다운 표."""
     if "shares" in rows[0]:
-        header = "| 게임 | 방식 | " + " | ".join(PART_NAMES.values()) + " |"
-        lines = [header, "| --- | --- |" + " ---: |" * len(PART_NAMES)]
+        header = "| 게임 | 방식 | 엔진 | " + " | ".join(PART_NAMES.values()) + " |"
+        lines = [header, "| --- | --- | --- |" + " ---: |" * len(PART_NAMES)]
         for row in rows:
             shares = " | ".join(f"{100 * row['shares'][name]:.0f}%" for name in PART_NAMES)
-            lines.append(f"| {row['game']} | {row['method']} | {shares} |")
+            lines.append(f"| {row['game']} | {row['method']} | {row['engine']} | {shares} |")
         return "\n".join(lines) + "\n"
     lines = [
-        "| 게임 | 방식 | 작업자 | 동시 판 | 장치 | 자가 대국 초/세대 | 학습 초/세대 | ms/수 "
+        "| 게임 | 방식 | 엔진 | 작업자 | 동시 판 | 장치 | 자가 대국 초/세대 | 학습 초/세대 | ms/수 "
         "| 평균 묶음 | 답 기억 |",
-        "| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |",
+        "| --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for row in rows:
         lines.append(
-            f"| {row['game']} | {row['method']} | {row['workers']} | {row['parallel']} "
+            f"| {row['game']} | {row['method']} | {row['engine']} "
+            f"| {row['workers']} | {row['parallel']} "
             f"| {row['self_play_device']} "
             f"| {row['self_play_seconds']:.2f} | {row['training_seconds']:.2f} "
             f"| {row['ms_per_move']:.2f} | {row['mean_batch']:.1f} "
@@ -204,6 +216,7 @@ def _describe(bench: Bench, device: str) -> dict[str, Any]:
     return {
         "game": bench.setup.name,
         "method": config.self_play.method,
+        "engine": config.self_play_engine,
         "episodes": config.episodes_per_generation,
         "workers": config.self_play_workers,
         "parallel": config.parallel_games,
@@ -242,6 +255,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=[SEARCH_METHODS[0]],
         help="탐색 방식. 여럿이면 차례로 잰다",
     )
+    parser.add_argument(
+        "--engine",
+        choices=SELF_PLAY_ENGINES,
+        nargs="+",
+        default=[SELF_PLAY_ENGINES[0]],
+        help="자가 대국을 두는 쪽. 여럿이면 차례로 잰다",
+    )
     parser.add_argument("--nano-checkpoint", type=Path, default=NANO_CHECKPOINT)
     # 미니 군의는 학습한 체크포인트가 아직 없다. 생기면(5단계) 대국 길이가 달라져 다시 잰다.
     parser.add_argument("--mini-checkpoint", type=Path, help="없으면 학습하지 않은 신경망")
@@ -275,17 +295,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 프로파일은 작업자 프로세스 안을 보지 못해 따로 정하지 않으면 작업자 1개다.
         default_workers = 1 if args.profile else config.self_play_workers
         runs = [
-            (method, workers, evaluation_device)
+            (method, engine, workers, evaluation_device)
             for method in args.method
+            for engine in args.engine
             for workers in args.workers or [default_workers]
             for evaluation_device in args.self_play_device or [config.self_play_device]
         ]
-        for method, workers, evaluation_device in runs:
+        for method, engine, workers, evaluation_device in runs:
             searched = with_method(replace(prepared.setup, training=prepared.config), method)
             bench = replace(
                 prepared,
                 config=replace(
                     searched.training,
+                    self_play_engine=engine,
                     self_play_workers=workers,
                     self_play_device=evaluation_device,
                 ),

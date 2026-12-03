@@ -20,6 +20,10 @@ jobs:
           version: "0.13.8"
       # 파이썬 버전은 .python-version 을 따른다. --locked 는 uv.lock 이 낡았으면 실패한다.
       - run: uv sync --locked
+      # rust-toolchain.toml 에 적은 버전을 받는다.
+      - run: rustup toolchain install
+      - run: uv tool install maturin==1.16.0
+      - run: uv run python -m scripts.build_rust
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run pyright

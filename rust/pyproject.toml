@@ -1,0 +1,9 @@
+# 컴파일한 모듈 `gungi_rust` 를 파이썬 환경에 넣기 위한 파일. `scripts/build_rust.py` 가 쓴다.
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "gungi-rust"
+version = "0.1.0"
+requires-python = ">=3.11,<3.12"

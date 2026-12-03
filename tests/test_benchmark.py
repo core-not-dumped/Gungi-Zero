@@ -33,7 +33,7 @@ def test_the_speed_is_reported_as_a_json_line_and_a_table(capsys) -> None:
     assert row["self_play_seconds"] == min(row["self_play_runs"])
     assert (row["workers"], row["parallel"], row["episodes"]) == (1, 2, 2)
     assert 1 <= row["mean_batch"] <= 2
-    assert "| mini-gungi | puct | 1 | 2 | cpu |" in out
+    assert "| mini-gungi | puct | python | 1 | 2 | cpu |" in out
 
 
 def test_the_profile_splits_the_time_into_parts(capsys) -> None:
@@ -66,4 +66,4 @@ def test_both_search_methods_are_measured_at_the_same_simulations(capsys) -> Non
     rows, out = printed_rows(capsys)
     assert [row["method"] for row in rows] == ["puct", "gumbel"]
     assert [row["simulations"] for row in rows] == [4, 4]
-    assert "| mini-gungi | gumbel |" in out
+    assert "| mini-gungi | gumbel | python |" in out

@@ -73,8 +73,15 @@ def evaluate_batch(
     device: torch.device | str = "cpu",
 ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]:
     """국면들의 `encode` 텐서를 한 번에 평가해 정책 로짓 `(B, A)` 와 가치 `(B,)` 를 돌려준다."""
+    return evaluate_boards(network, np.stack(boards), device)
+
+
+def evaluate_boards(
+    network: Network, boards: npt.NDArray[np.float32], device: torch.device | str = "cpu"
+) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+    """`evaluate_batch` 와 같고, 이미 하나로 묶인 `(B, C, H, W)` 배열을 받는다."""
     with torch.inference_mode():
-        logits, values = network(to_tensor(boards, device))
+        logits, values = network(torch.from_numpy(boards).to(device))
     return logits.cpu().numpy(), values.cpu().numpy()
 
 
