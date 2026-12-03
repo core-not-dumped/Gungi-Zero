@@ -2,7 +2,7 @@
 
 import math
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -14,14 +14,16 @@ import torch
 from ai.checkpoint import load_resume
 from ai.logger import MemoryLogger
 from ai.resnet import ResNet, ResNetConfig
-from ai.self_play import SelfPlayConfig
-from ai.training import ResumeError, TrainingConfig, seed_everything, train
+from ai.self_play import SelfPlayConfig, TrainingSample, play_self_play_episode
+from ai.training import ResumeError, TrainingConfig, seed_everything, train, train_steps
 from games.base import Game
-from games.mini_gungi import Gungi, PieceType, Placement
+from games.middle_gungi import MIDDLE_GUNGI
+from games.mini_gungi import MINI_GUNGI, Gungi, PieceType, Placement
 from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import TicTacToe
-from scripts.shared.hyperparameters import NANO_GUNGI_SELF_PLAY, TICTACTOE_SELF_PLAY
-from tests.stub_networks import PerBoardModule
+from scripts.shared.hyperparameters import GUMBEL, NANO_GUNGI_SELF_PLAY, TICTACTOE_SELF_PLAY
+from tests.samples import dense_policy, legal_mask
+from tests.stub_networks import PerBoardModule, UniformNetwork
 
 # 한 수 만에 수 제한 무승부로 끝나는 나노. 학습 샘플이 모두 초기 국면이고 가치 타깃이 0 이다.
 ONE_MOVE_NANO = Gungi(replace(NANO_GUNGI, move_limit=1))
@@ -458,3 +460,63 @@ def test_a_finished_run_or_a_folder_without_a_resume_state_is_not_resumed(tmp_pa
         train_resnet_to(tmp_path / "done", 2, resume=True)
     with pytest.raises(ResumeError, match=r"resume\.pt"):
         train_resnet_to(tmp_path / "empty", 2, resume=True)
+
+
+# --- 합법수의 자리만 저장한 학습 샘플 (ADR-0013) -------------------------------------------------
+
+
+def dense_step(
+    game: Game, network: torch.nn.Module, batch: Sequence[TrainingSample]
+) -> torch.Tensor:
+    """정책과 합법수를 행동 공간 전체로 저장하던 때의 손실. 정책과 가치만 배운다."""
+    boards = torch.from_numpy(np.stack([sample.board for sample in batch]))
+    masks = torch.from_numpy(np.stack([legal_mask(game, sample) for sample in batch]))
+    policies = torch.from_numpy(np.stack([dense_policy(game, sample) for sample in batch]))
+    values = torch.tensor([sample.value for sample in batch], dtype=torch.float32)
+    logits, predicted = network(boards)
+    masked = logits.masked_fill(~masks, torch.finfo(logits.dtype).min)
+    policy_loss = -(policies * torch.log_softmax(masked, dim=1)).sum(dim=1).mean()
+    return policy_loss + torch.nn.functional.mse_loss(predicted, values)
+
+
+@pytest.mark.parametrize(
+    "game",
+    [Gungi(NANO_GUNGI), Gungi(MINI_GUNGI), Gungi(MIDDLE_GUNGI)],
+    ids=["nano", "mini", "middle"],
+)
+def test_the_spread_batches_learn_the_same_weights_as_the_dense_ones(game: Game) -> None:
+    played = [
+        play_self_play_episode(
+            game,
+            UniformNetwork(game.tensor_shape, game.action_space_size),
+            SelfPlayConfig(4, gumbel=GUMBEL),
+            seed=seed,
+        )
+        for seed in range(3)
+    ]
+    samples = [sample for result in played for sample in result.samples]
+    config = small_config()
+
+    def learned(step: Callable[[torch.nn.Module, torch.optim.Optimizer], None]) -> dict:
+        seed_everything(0)
+        network = ResNet(game.tensor_shape, game.action_space_size, ResNetConfig(1, 8))
+        optimizer = torch.optim.Adam(network.parameters(), lr=0.01)
+        step(network.train(), optimizer)
+        return network.state_dict()
+
+    def spread(network: torch.nn.Module, optimizer: torch.optim.Optimizer) -> None:
+        train_steps(network, optimizer, samples, config, random.Random(5), "cpu")
+
+    def dense(network: torch.nn.Module, optimizer: torch.optim.Optimizer) -> None:
+        rng = random.Random(5)
+        for _ in range(config.steps_per_generation):
+            batch = rng.choices(samples, k=config.batch_size)
+            loss = dense_step(game, network, batch)
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+
+    expected = learned(dense)
+    found = learned(spread)
+
+    assert all(torch.equal(found[name], expected[name]) for name in expected)

@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from ai.network import AuxiliaryHeads, AuxiliaryNetwork, TrainingOutputs, to_tensor
-from ai.self_play import TrainingSample
+from ai.self_play import SparsePolicy, TrainingSample
 
 if TYPE_CHECKING:
     from ai.training import TrainingConfig
@@ -55,13 +55,12 @@ def batch_losses(
 ) -> Losses:
     """`batch` 의 손실. `network` 에는 `config.auxiliary_heads` 의 보조 머리가 있다."""
     boards = to_tensor([sample.board for sample in batch], device)
-    masks = to_tensor([sample.legal_mask for sample in batch], device)
-    policies = to_tensor([sample.policy for sample in batch], device)
     values = to_tensor(
         [np.float32(_value_target(sample, config.value_mix)) for sample in batch], device
     )
 
     outputs = _outputs(network, boards, config.auxiliary_heads)
+    masks, policies = _spread([sample.policy for sample in batch], outputs.policy)
     policy_loss = _legal_cross_entropy(outputs.policy, masks, policies)
     value_loss = torch.nn.functional.mse_loss(outputs.value, values)
     total = policy_loss + value_loss
@@ -111,6 +110,32 @@ def _value_target(sample: TrainingSample, mix: float) -> float:
     return (1 - mix) * sample.value + mix * sample.search_value
 
 
+def _entries(
+    policies: Sequence[SparsePolicy], device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """분포들이 담은 자리를 이어 붙인 (분포의 순번, 행동 인덱스, 확률)."""
+    rows = np.repeat(np.arange(len(policies)), [len(policy.indices) for policy in policies])
+    actions = np.concatenate([policy.indices for policy in policies]).astype(np.int64)
+    probabilities = np.concatenate([policy.probabilities for policy in policies])
+    return (
+        torch.from_numpy(rows).to(device),
+        torch.from_numpy(actions).to(device),
+        torch.from_numpy(probabilities).to(device),
+    )
+
+
+def _spread(
+    policies: Sequence[SparsePolicy], logits: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """합법수의 자리만 담은 정책 타깃들을 `logits` 의 모양으로 펼친다. 합법수 마스크와 정책이다."""
+    rows, actions, probabilities = _entries(policies, logits.device)
+    masks = torch.zeros(logits.shape, dtype=torch.bool, device=logits.device)
+    masks[rows, actions] = True
+    spread = torch.zeros(logits.shape, dtype=probabilities.dtype, device=logits.device)
+    spread[rows, actions] = probabilities
+    return masks, spread
+
+
 def _legal_cross_entropy(
     logits: torch.Tensor, masks: torch.Tensor, targets: torch.Tensor
 ) -> torch.Tensor:
@@ -125,16 +150,11 @@ def _opponent_loss(logits: torch.Tensor, batch: Sequence[TrainingSample]) -> tor
 
     상대의 합법수는 지금 둘 수에 달려 있어 합법수로 가리지 않는다.
     """
-    rows = [number for number, sample in enumerate(batch) if sample.opponent_policy is not None]
-    if not rows:
+    numbers = [number for number, sample in enumerate(batch) if sample.opponent_policy is not None]
+    if not numbers:
         return None
     replies = [sample.opponent_policy for sample in batch if sample.opponent_policy is not None]
-    row_of_entry = np.repeat(rows, [len(reply.indices) for reply in replies])
-    actions = np.concatenate([reply.indices for reply in replies]).astype(np.int64)
-    probabilities = np.concatenate([reply.probabilities for reply in replies])
+    rows, actions, probabilities = _entries(replies, logits.device)
     log_policy = torch.log_softmax(logits, dim=1)
-    chosen = log_policy[
-        torch.from_numpy(row_of_entry.astype(np.int64)).to(logits.device),
-        torch.from_numpy(actions).to(logits.device),
-    ]
-    return -(torch.from_numpy(probabilities).to(logits.device) * chosen).sum() / len(rows)
+    chosen = log_policy[torch.tensor(numbers, device=logits.device)[rows], actions]
+    return -(probabilities * chosen).sum() / len(numbers)

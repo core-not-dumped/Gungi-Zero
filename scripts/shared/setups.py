@@ -10,11 +10,18 @@ from ai.resnet import ResNetConfig
 from ai.self_play import SelfPlayConfig
 from ai.training import TrainingConfig
 from games.base import Game
-from games.mini_gungi import MINI_GUNGI, Gungi, VariantConfig
+from games.middle_gungi import MIDDLE_GUNGI
+from games.mini_gungi import BASIC_KINDS, MINI_GUNGI, Gungi, VariantConfig
 from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import SIZE, TicTacToe
 from scripts.shared.hyperparameters import (
     GUMBEL,
+    MIDDLE_GUNGI_EVALUATION_SIMULATIONS,
+    MIDDLE_GUNGI_GUMBEL_C_SCALE,
+    MIDDLE_GUNGI_GUMBEL_INITIAL_START_FRACTION,
+    MIDDLE_GUNGI_GUMBEL_START_PLIES,
+    MIDDLE_GUNGI_NETWORK,
+    MIDDLE_GUNGI_TRAINING,
     MINI_GUNGI_EVALUATION_SIMULATIONS,
     MINI_GUNGI_GUMBEL_C_SCALE,
     MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION,
@@ -57,10 +64,14 @@ class GameSetup:
 # 수의 범위). 틱택토는 `scripts.verify_tictactoe` 가 따로 고른다.
 GUMBEL_STARTS: dict[str, tuple[float, tuple[int, int]]] = {
     "mini-gungi": (MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION, MINI_GUNGI_GUMBEL_START_PLIES),
+    "middle-gungi": (MIDDLE_GUNGI_GUMBEL_INITIAL_START_FRACTION, MIDDLE_GUNGI_GUMBEL_START_PLIES),
 }
 
 # Gumbel 로 바꿀 때 자가 대국의 c_scale 을 `GUMBEL` 과 달리 두는 게임. 평가는 바꾸지 않는다.
-GUMBEL_C_SCALES: dict[str, float] = {"mini-gungi": MINI_GUNGI_GUMBEL_C_SCALE}
+GUMBEL_C_SCALES: dict[str, float] = {
+    "mini-gungi": MINI_GUNGI_GUMBEL_C_SCALE,
+    "middle-gungi": MIDDLE_GUNGI_GUMBEL_C_SCALE,
+}
 
 # 탐색 방식의 이름 (`CONTEXT.md`). 첫 번째가 기본이다.
 SEARCH_METHODS = ("puct", "gumbel")
@@ -93,8 +104,9 @@ def with_method(setup: GameSetup, method: str) -> GameSetup:
 
 
 def gungi_variant(config: VariantConfig) -> dict[str, Any]:
-    """판 크기, 말 구성(선수의 배치. 후수는 180° 회전이다), 종료 규칙."""
-    return {
+    """판 크기, 말 구성(선수의 배치. 후수는 180° 회전이다), 종료 규칙. 손패와 나노·미니에 없는 말
+    목록은 있을 때만 적어, 그 전의 기록과 설정 해시를 바꾸지 않는다."""
+    variant: dict[str, Any] = {
         "width": config.width,
         "height": config.height,
         "max_tier": config.max_tier,
@@ -105,6 +117,11 @@ def gungi_variant(config: VariantConfig) -> dict[str, Any]:
         "move_limit": config.move_limit,
         "repetition_limit": config.repetition_limit,
     }
+    if config.hand:
+        variant["hand"] = [kind.name for kind in config.hand]
+    if config.kinds != BASIC_KINDS:
+        variant["kinds"] = [kind.name for kind in config.kinds]
+    return variant
 
 
 def _gungi(
@@ -183,6 +200,13 @@ SETUPS: dict[str, GameSetup] = {
             MINI_GUNGI_NETWORK,
             MINI_GUNGI_TRAINING,
             evaluation_simulations=MINI_GUNGI_EVALUATION_SIMULATIONS,
+        ),
+        _gungi(
+            "middle-gungi",
+            MIDDLE_GUNGI,
+            MIDDLE_GUNGI_NETWORK,
+            MIDDLE_GUNGI_TRAINING,
+            evaluation_simulations=MIDDLE_GUNGI_EVALUATION_SIMULATIONS,
         ),
     )
 }

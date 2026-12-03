@@ -7,7 +7,12 @@ from typing import Any
 import pytest
 
 from scripts import compare_piece_values
-from scripts.shared.material import PIECE_VALUE_CANDIDATES, PIECE_VALUES
+from scripts.shared.material import (
+    GAME_PIECE_VALUE_CANDIDATES,
+    GAME_PIECE_VALUES,
+    PIECE_VALUE_CANDIDATES,
+    PIECE_VALUES,
+)
 from scripts.shared.openings import Openings
 
 
@@ -26,11 +31,13 @@ def test_the_draft_is_the_first_candidate_and_the_league_choice_is_in_use() -> N
 
 def test_the_most_points_win_and_ties_keep_the_draft_then_the_earlier() -> None:
     order = ["1-3-5", "1-2-4", "1-3-6"]
-    choose = compare_piece_values.choose
 
-    assert choose({"1-3-5": 10, "1-2-4": 12, "1-3-6": 8}, order) == "1-2-4"
-    assert choose({"1-3-5": 12, "1-2-4": 12, "1-3-6": 8}, order) == "1-3-5"
-    assert choose({"1-3-5": 8, "1-2-4": 12, "1-3-6": 12}, order) == "1-2-4"
+    def choose(*points: int) -> str:
+        return compare_piece_values.choose(dict(zip(order, points, strict=True)), order, "1-3-5")
+
+    assert choose(10, 12, 8) == "1-2-4"
+    assert choose(12, 12, 8) == "1-3-5"
+    assert choose(8, 12, 12) == "1-2-4"
 
 
 def test_every_pair_plays_both_seats_and_the_points_add_up(
@@ -50,6 +57,29 @@ def test_every_pair_plays_both_seats_and_the_points_add_up(
     assert summary["openings"]["set"] == "practice"
 
 
+def test_the_middle_league_plays_its_own_candidates(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(compare_piece_values, "openings_for", few_openings)
+
+    arguments = ["--game", "middle-gungi", "--depths", "1", "--openings", "1"]
+    assert compare_piece_values.main([*arguments, "--candidates", "draft", "mobility"]) == 0
+
+    [match, summary] = (json.loads(line) for line in capsys.readouterr().out.splitlines())
+    assert (match["player"], match["opponent"]) == ("draft", "mobility")
+    assert summary["game"] == "middle-gungi"
+    assert set(summary["points"]) == {"draft", "mobility"}
+    candidates = GAME_PIECE_VALUE_CANDIDATES["middle-gungi"]
+    assert next(iter(candidates)) == "draft"
+    # 리그가 고른 값 (ADR-0013).
+    assert candidates["big-sliders"] == GAME_PIECE_VALUES["middle-gungi"]
+
+
+def test_a_candidate_of_another_game_is_refused() -> None:
+    with pytest.raises(SystemExit):
+        compare_piece_values.main(["--candidates", "1-3-5", "draft"])
+
+
 def test_a_single_candidate_is_refused() -> None:
     with pytest.raises(SystemExit):
         compare_piece_values.main(["--candidates", "1-3-5"])
@@ -61,7 +91,7 @@ def test_two_tables_that_play_alike_split_the_points(
     """같은 값의 두 후보는 같은 수를 둔다. 목록의 순서가 승점을 주면 안 된다."""
     same = PIECE_VALUE_CANDIDATES["1-3-5"]
     monkeypatch.setattr(compare_piece_values, "openings_for", few_openings)
-    monkeypatch.setitem(compare_piece_values.PIECE_VALUE_CANDIDATES, "1-2-3", same)
+    monkeypatch.setitem(PIECE_VALUE_CANDIDATES, "1-2-3", same)
 
     arguments = ["--depths", "1", "--openings", "10", "--candidates", "1-3-5", "1-2-3"]
     assert compare_piece_values.main(arguments) == 0

@@ -7,7 +7,8 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Hashable, Iterable
+from collections.abc import Hashable, Iterable, Iterator
+from itertools import islice
 
 from games.base import Game, MoveT, PositionT
 
@@ -43,6 +44,35 @@ def forced_result(
     return best
 
 
+def opening_candidates(
+    game: Game[PositionT, MoveT],
+    *,
+    plies: tuple[int, int],
+    seed: int,
+    exclude: Iterable[Hashable] = (),
+) -> Iterator[tuple[PositionT, tuple[MoveT, ...]] | None]:
+    """초기 국면에서 `plies` 범위의 수만큼 무작위로 걸을 때마다, 닿은 국면과 그 수순을 끝없이 낸다.
+
+    끝난 국면과 `board_key` 가 `exclude` 나 앞에 나온 것과 같은 국면은 `None` 이다.
+    """
+    rng = random.Random(seed)
+    seen: set[Hashable] = set(exclude)
+    while True:
+        position = game.initial_position()
+        moves: list[MoveT] = []
+        for _ in range(rng.randint(*plies)):
+            if game.outcome(position) is not None:
+                break
+            moves.append(rng.choice(game.legal_moves(position)))
+            position = game.apply_move(position, moves[-1])
+        key = game.board_key(position)
+        if key in seen or game.outcome(position) is not None:
+            yield None
+        else:
+            seen.add(key)
+            yield position, tuple(moves)
+
+
 def balanced_openings(
     game: Game[PositionT, MoveT],
     count: int,
@@ -58,23 +88,13 @@ def balanced_openings(
     판은 남는다. `board_key` 가 `exclude` 에 있는 판도 버리고 다시 뽑는다 — 다른 묶음과 겹치지
     않게 한다. `count` 개를 찾지 못하면 `ValueError` 다.
     """
-    rng = random.Random(seed)
-    found: dict[Hashable, PositionT] = {}
-    seen: set[Hashable] = set(exclude)
-    for _ in range(count * _TRIES_PER_OPENING):
+    found: list[PositionT] = []
+    candidates = opening_candidates(game, plies=plies, seed=seed, exclude=exclude)
+    for candidate in islice(candidates, count * _TRIES_PER_OPENING):
         if len(found) == count:
             break
-        position = game.initial_position()
-        for _ in range(rng.randint(*plies)):
-            if game.outcome(position) is not None:
-                break
-            position = game.apply_move(position, rng.choice(game.legal_moves(position)))
-        key = game.board_key(position)
-        if key in seen or game.outcome(position) is not None:
-            continue
-        seen.add(key)
-        if forced_result(game, position, depth) == 0:
-            found[key] = position
+        if candidate is not None and forced_result(game, candidate[0], depth) == 0:
+            found.append(candidate[0])
     if len(found) < count:
         raise ValueError(f"시작 판 {count}개를 찾지 못했다 ({len(found)}개)")
-    return tuple(found.values())
+    return tuple(found)

@@ -23,6 +23,7 @@ from games.mini_gungi import EndReason, Gungi, PieceType, Placement
 from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import TicTacToe
 from scripts.shared.hyperparameters import GUMBEL, NANO_GUNGI_SELF_PLAY, TICTACTOE_SELF_PLAY
+from tests.samples import dense_policy, legal_mask
 from tests.stub_networks import UniformNetwork
 
 # 탐색 횟수만 줄여 빠르게 돈다.
@@ -63,11 +64,12 @@ def test_every_move_leaves_a_sample_of_the_position_it_was_played_from() -> None
             canonical = game.canonical(position)
             assert sample.board.dtype == np.float32
             np.testing.assert_array_equal(sample.board, game.encode(canonical))
-            assert sample.legal_mask.dtype == bool
-            np.testing.assert_array_equal(sample.legal_mask, game.legal_action_mask(canonical))
-            assert sample.policy.dtype == np.float32
-            assert sample.policy.shape == (game.action_space_size,)
-            assert sample.policy.sum() == pytest.approx(1.0)
+            # 합법수의 자리만, 인덱스가 커지는 순서로 담는다.
+            legal = np.flatnonzero(game.legal_action_mask(canonical))
+            np.testing.assert_array_equal(sample.policy.indices, legal)
+            assert sample.policy.indices.dtype == np.int32
+            assert sample.policy.probabilities.dtype == np.float32
+            assert sample.policy.probabilities.sum() == pytest.approx(1.0)
 
 
 def test_the_policy_is_in_the_canonical_frame() -> None:
@@ -76,14 +78,15 @@ def test_the_policy_is_in_the_canonical_frame() -> None:
         for position, _, sample in steps_of(game, result):
             if position.player is Player.FIRST:
                 continue
-            assert not sample.policy[~sample.legal_mask].any()
+            policy, mask = dense_policy(game, sample), legal_mask(game, sample)
+            np.testing.assert_array_equal(mask, game.legal_action_mask(game.canonical(position)))
             # 같은 분포를 원래 프레임의 인덱스로 담았다면 위의 검사에 걸리는 국면인지 본다.
             visited = [
                 game.action_index(move)
                 for move in game.legal_moves(position)
-                if sample.policy[canonical_index(game, position, move)] > 0
+                if policy[canonical_index(game, position, move)] > 0
             ]
-            would_catch_the_original_frame += not sample.legal_mask[visited].all()
+            would_catch_the_original_frame += not mask[visited].all()
     assert would_catch_the_original_frame > 0
 
 
@@ -134,8 +137,8 @@ def played_a_most_visited_move(exploration: bool) -> list[bool]:
     for game, result in nano_results():
         for number, (position, move, sample) in enumerate(steps_of(game, result)):
             if (number < NANO.exploration_moves) is exploration:
-                chosen = sample.policy[canonical_index(game, position, move)]
-                answers.append(bool(chosen == sample.policy.max()))
+                chosen = dense_policy(game, sample)[canonical_index(game, position, move)]
+                answers.append(bool(chosen == sample.policy.probabilities.max()))
     return answers
 
 
@@ -157,15 +160,16 @@ def test_the_exploration_ends_after_the_configured_number_of_moves() -> None:
         steps = list(steps_of(game, result))
         if len(steps) > last:
             position, move, sample = steps[last]
-            chosen = sample.policy[canonical_index(game, position, move)]
-            off_the_top += bool(chosen < sample.policy.max())
+            chosen = dense_policy(game, sample)[canonical_index(game, position, move)]
+            off_the_top += bool(chosen < sample.policy.probabilities.max())
     assert off_the_top > 0
 
 
 def first_policies(config: SelfPlayConfig) -> list[bytes]:
     """시드 0~9 의 첫 방문 분포."""
     game = TicTacToe()
-    return [play(game, config, seed).samples[0].policy.tobytes() for seed in range(10)]
+    samples = [play(game, config, seed).samples[0] for seed in range(10)]
+    return [sample.policy.probabilities.tobytes() for sample in samples]
 
 
 def with_noise(alpha: float = 1.8, epsilon: float = 0.25) -> SelfPlayConfig:
@@ -181,7 +185,8 @@ def test_the_search_uses_root_noise() -> None:
 def all_policies(config: SelfPlayConfig) -> list[bytes]:
     """시드 0~9 의 대국에 나온 모든 방문 분포."""
     game = TicTacToe()
-    return [s.policy.tobytes() for seed in range(10) for s in play(game, config, seed).samples]
+    samples = [s for seed in range(10) for s in play(game, config, seed).samples]
+    return [sample.policy.probabilities.tobytes() for sample in samples]
 
 
 @pytest.mark.parametrize(
@@ -201,8 +206,8 @@ def test_the_same_seed_gives_the_same_episode_and_samples() -> None:
     assert first.episode == second.episode
     for one, other in zip(first.samples, second.samples, strict=True):
         np.testing.assert_array_equal(one.board, other.board)
-        np.testing.assert_array_equal(one.legal_mask, other.legal_mask)
-        np.testing.assert_array_equal(one.policy, other.policy)
+        np.testing.assert_array_equal(one.policy.indices, other.policy.indices)
+        np.testing.assert_array_equal(one.policy.probabilities, other.policy.probabilities)
         assert one.value == other.value
 
 
@@ -227,8 +232,8 @@ def test_an_episode_can_start_from_a_given_position() -> None:
             expected = 0.0 if winner is None else (1.0 if position.player is winner else -1.0)
             assert sample.value == expected
             if number == last:
-                chosen = sample.policy[canonical_index(game, position, move)]
-                off_the_top += bool(chosen < sample.policy.max())
+                chosen = dense_policy(game, sample)[canonical_index(game, position, move)]
+                off_the_top += bool(chosen < sample.policy.probabilities.max())
             position = game.apply_move(position, move)
         assert position == result.episode.final_position
 
@@ -372,7 +377,8 @@ def test_the_opponent_policy_holds_the_next_policy_target_of_both_sides(player: 
                 original = game.from_canonical_action_index(position, int(index))
                 move = game.move_from_action_index(original)
                 assert move in game.legal_moves(following)
-                assert probability == reply.policy[canonical_index(game, following, move)]
+                expected = dense_policy(game, reply)
+                assert probability == expected[canonical_index(game, following, move)]
     assert checked
 
 
@@ -391,7 +397,7 @@ def test_the_surprise_is_the_divergence_of_the_policy_target_from_the_prior() ->
     config = SelfPlayConfig(4, gumbel=GUMBEL)
     sample = play_self_play_episode(game, network, config, seed=0, extras=ALL_EXTRAS).samples[0]
 
-    target = sample.policy[indices]
+    target = dense_policy(game, sample)[indices]
     assert sample.surprise == pytest.approx((target * np.log(target / priors)).sum(), abs=1e-6)
     assert sample.surprise is not None and sample.surprise > 0.01
 

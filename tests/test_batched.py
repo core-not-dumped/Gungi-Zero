@@ -101,8 +101,8 @@ def assert_same(one, other) -> None:
     assert one.episode == other.episode
     for a, b in zip(one.samples, other.samples, strict=True):
         np.testing.assert_array_equal(a.board, b.board)
-        np.testing.assert_array_equal(a.legal_mask, b.legal_mask)
-        np.testing.assert_array_equal(a.policy, b.policy)
+        np.testing.assert_array_equal(a.policy.indices, b.policy.indices)
+        np.testing.assert_array_equal(a.policy.probabilities, b.policy.probabilities)
         assert a.value == b.value
         assert a.short_values == b.short_values
         assert (a.search_value, a.surprise) == (b.search_value, b.surprise)

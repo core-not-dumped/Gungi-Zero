@@ -150,7 +150,8 @@ def test_the_composition_root_offers_the_search_ai_only_without_a_solution() -> 
     from scripts.shared.players import search_player
     from scripts.shared.setups import SETUPS
 
-    assert search_player(SETUPS["mini-gungi"], 1, seed=0).depth == 1
+    for name in ("mini-gungi", "middle-gungi"):
+        assert search_player(SETUPS[name], 1, seed=0).depth == 1
     for name in ("nano-gungi", "tictactoe"):
         with pytest.raises(ValueError, match="탐색 AI"):
             search_player(SETUPS[name], 1, seed=0)

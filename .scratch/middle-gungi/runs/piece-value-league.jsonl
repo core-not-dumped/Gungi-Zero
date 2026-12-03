@@ -1,0 +1,21 @@
+{"depth": 1, "player": "draft", "opponent": "mobility", "wins": 51, "draws": 1, "losses": 48}
+{"depth": 1, "player": "draft", "opponent": "flat-minors", "wins": 50, "draws": 2, "losses": 48}
+{"depth": 1, "player": "draft", "opponent": "big-sliders", "wins": 49, "draws": 2, "losses": 49}
+{"depth": 1, "player": "draft", "opponent": "strong-ninja", "wins": 51, "draws": 1, "losses": 48}
+{"depth": 1, "player": "mobility", "opponent": "flat-minors", "wins": 50, "draws": 1, "losses": 49}
+{"depth": 1, "player": "mobility", "opponent": "big-sliders", "wins": 48, "draws": 1, "losses": 51}
+{"depth": 1, "player": "mobility", "opponent": "strong-ninja", "wins": 50, "draws": 0, "losses": 50}
+{"depth": 1, "player": "flat-minors", "opponent": "big-sliders", "wins": 48, "draws": 2, "losses": 50}
+{"depth": 1, "player": "flat-minors", "opponent": "strong-ninja", "wins": 50, "draws": 1, "losses": 49}
+{"depth": 1, "player": "big-sliders", "opponent": "strong-ninja", "wins": 51, "draws": 1, "losses": 48}
+{"depth": 2, "player": "draft", "opponent": "mobility", "wins": 17, "draws": 54, "losses": 29}
+{"depth": 2, "player": "draft", "opponent": "flat-minors", "wins": 19, "draws": 55, "losses": 26}
+{"depth": 2, "player": "draft", "opponent": "big-sliders", "wins": 14, "draws": 67, "losses": 19}
+{"depth": 2, "player": "draft", "opponent": "strong-ninja", "wins": 21, "draws": 60, "losses": 19}
+{"depth": 2, "player": "mobility", "opponent": "flat-minors", "wins": 22, "draws": 55, "losses": 23}
+{"depth": 2, "player": "mobility", "opponent": "big-sliders", "wins": 22, "draws": 55, "losses": 23}
+{"depth": 2, "player": "mobility", "opponent": "strong-ninja", "wins": 27, "draws": 59, "losses": 14}
+{"depth": 2, "player": "flat-minors", "opponent": "big-sliders", "wins": 27, "draws": 51, "losses": 22}
+{"depth": 2, "player": "flat-minors", "opponent": "strong-ninja", "wins": 20, "draws": 61, "losses": 19}
+{"depth": 2, "player": "big-sliders", "opponent": "strong-ninja", "wins": 24, "draws": 62, "losses": 14}
+{"game": "middle-gungi", "openings": {"set": "practice", "count": 50, "fingerprint": "78c57f06f30f3309122b11994f7fa195bc35739a11cd827f97a507d18bfb9d78"}, "depths": [1, 2], "points": {"draft": 393.0, "mobility": 409.0, "flat-minors": 405.0, "big-sliders": 409.5, "strong-ninja": 383.5}, "chosen": "big-sliders"}

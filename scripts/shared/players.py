@@ -1,4 +1,5 @@
-"""평가 대국의 AI: 저장한 세대로 두는 쪽, 그 2·3위 수를 가끔 두어 약하게 한 쪽, 탐색 AI.
+"""평가 대국의 AI: 저장한 세대로 두는 쪽, 그 2·3위 수를 가끔 두어 약하게 한 쪽, 탐색 AI, 약한 탐색
+AI.
 
 Elo(`scripts.rate`, `scripts.make_levels`), 채점(`scripts.grade`), 대국 화면의 난이도
 (`scripts.shared.levels`)가 같은 AI 로 둔다.
@@ -15,11 +16,12 @@ from ai.gumbel import GumbelSearch
 from ai.mcts import MCTS, MCTSAI, RunnerUpAI, Search, SearchResult
 from ai.network import Network
 from eval.alphabeta import AlphaBetaAI
+from eval.careless import CarelessAI
 from eval.ladder import MemoizedAI
 from games.base import Game
 from games.mini_gungi import Gungi
 from scripts.shared.hyperparameters import EVALUATION_GUMBEL, EVALUATION_TEMPERATURE
-from scripts.shared.material import gungi_search_ai
+from scripts.shared.material import GAME_PIECE_VALUES, gungi_search_ai
 from scripts.shared.setups import SEARCH_METHODS, GameSetup
 
 # 랜덤 AI 의 번호. 세대는 1 부터다.
@@ -28,12 +30,22 @@ RANDOM = 0
 SEARCH_DEPTHS = (1, 2, 3)
 # 탐색 AI 를 두는 게임: 풀이가 없는 게임이다. 나노 군의와 틱택토에는 어느 깊이의 탐색 AI 보다 강한
 # 완벽한 상대가 있다 (ADR-0010).
-SEARCH_GAMES = ("mini-gungi",)
+SEARCH_GAMES = tuple(GAME_PIECE_VALUES)
+# 약한 탐색 AI: (깊이, 아무 수나 두는 확률 %), 약한 것부터. 전승에 가까운 대진으로는 차이를 잴 수
+# 없어 Elo 대진에서 랜덤 AI 와 깊이 1, 깊이 1 과 2 의 사이를 잇는다 (2026-12-03, ADR-0013).
+WEAK_SEARCHES = ((1, 90), (1, 50), (2, 10))
+# 깊이 1 이 랜덤 AI 를 모두 이기는 게임. 미니는 98~99판이라 쓰지 않는다.
+WEAK_SEARCH_GAMES = ("middle-gungi",)
 
 
 def search_number(depth: int) -> int:
     """Elo 대진에서 탐색 AI 깊이 `depth` 의 번호. 세대(1 부터)·랜덤 AI(0)와 겹치지 않게 음수다."""
     return -depth
+
+
+def weak_search_number(depth: int, percent: int) -> int:
+    """Elo 대진에서 약한 탐색 AI 의 번호. 탐색 AI 의 번호와 겹치지 않는다."""
+    return -100 * depth - percent
 
 
 def search_name(depth: int) -> str:
@@ -48,7 +60,16 @@ def search_player(setup: GameSetup, depth: int, seed: int) -> AlphaBetaAI[Any, A
         raise ValueError(
             f"{setup.name} 에는 탐색 AI 가 없다 (있는 게임: {', '.join(SEARCH_GAMES)})"
         )
-    return gungi_search_ai(game, depth, seed)
+    return gungi_search_ai(game, depth, seed, GAME_PIECE_VALUES[setup.name])
+
+
+def weak_search_player(
+    setup: GameSetup, depth: int, percent: int, seed: int
+) -> CarelessAI[Any, Any]:
+    """`percent` % 의 확률로 아무 수나 두는 탐색 AI. 서로 두는 AI 는 같은 `seed` 를 받으므로 AI 마다
+    실수의 난수를 다르게 한다."""
+    ai = search_player(setup, depth, seed)
+    return CarelessAI(setup.game, ai, percent / 100, seed=seed * 1000 + 100 * depth + percent)
 
 
 def evaluation_search(

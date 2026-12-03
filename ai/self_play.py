@@ -103,11 +103,18 @@ NO_EXTRAS = SampleExtras()
 
 @dataclass(frozen=True, eq=False, slots=True)
 class SparsePolicy:
-    """확률이 0 이 아닌 행동만 담은 행동 분포. 행동 공간 전체를 담으면 버퍼가 1GB 넘게 커진다."""
+    """행동 공간의 일부만 담은 행동 분포. 나머지 행동의 확률은 0 이다. 행동 공간 전체를 담으면
+    버퍼가 몇 배로 커진다."""
 
     indices: npt.NDArray[np.int32]
     # `indices` 와 같은 순서다.
     probabilities: npt.NDArray[np.float32]
+
+    @classmethod
+    def over(cls, indices: Iterable[int], policy: npt.NDArray[np.float32]) -> SparsePolicy:
+        """행동 공간 전체의 분포 `policy` 에서 `indices` 의 자리만. 인덱스가 커지는 순서다."""
+        kept = np.sort(np.fromiter(indices, dtype=np.int32))
+        return cls(kept, policy[kept])
 
 
 @dataclass(frozen=True, eq=False)
@@ -116,10 +123,9 @@ class TrainingSample:
 
     # `(C, H, W)` 정규형 입력.
     board: npt.NDArray[np.float32]
-    # `(action_space_size,)` 합법수 마스크.
-    legal_mask: npt.NDArray[np.bool_]
-    # `(action_space_size,)` 탐색이 낸 정책 타깃. PUCT 는 루트 노이즈의 영향이 든 방문 분포다.
-    policy: npt.NDArray[np.float32]
+    # 합법수의 자리만 담은 정책 타깃. 탐색하지 않은 합법수도 확률 0 으로 들어 있어 `indices` 가 곧
+    # 합법수다. PUCT 는 루트 노이즈의 영향이 든 방문 분포다.
+    policy: SparsePolicy
     # 그 국면에서 둘 차례인 쪽 시점의 최종 결과. 승 +1, 무 0, 패 -1.
     value: float
     # 아래는 `SampleExtras` 가 고른 것만 채운다.
@@ -147,8 +153,7 @@ class Turn(Generic[PositionT]):
 
     position: PositionT
     board: npt.NDArray[np.float32]
-    legal_mask: npt.NDArray[np.bool_]
-    policy: npt.NDArray[np.float32]
+    policy: SparsePolicy
     # 둔 쪽 시점이다.
     search_value: float
     surprise: float | None
@@ -248,9 +253,8 @@ def _episode_steps(
     while (outcome := game.outcome(position)) is None:
         result = yield from search.search_steps(position)
         # `canonical` 은 후수 차례에서 비싸서 부르지 않는다. `encode` 는 원래 국면에 바로 부르고
-        # 마스크는 합법수의 인덱스를 옮겨 만든다.
-        legal_mask = np.zeros(game.action_space_size, dtype=bool)
-        legal_mask[canonical_action_indices(game, position, result.moves)] = True
+        # 합법수는 인덱스를 옮겨 정규형으로 만든다.
+        legal = canonical_action_indices(game, position, result.moves)
         # Gumbel 은 탐색이 정한 수를 두어 temperature 를 보지 않는다.
         temperature = 1.0 if len(moves) < config.exploration_moves else 0.0
         move = result.select_move(temperature, rng)
@@ -258,8 +262,7 @@ def _episode_steps(
             Turn(
                 position,
                 game.encode(position),
-                legal_mask,
-                result.policy,
+                SparsePolicy.over(legal, result.policy),
                 result.search_value,
                 result.surprise,
             )
@@ -289,7 +292,6 @@ def finished_episode(
     samples = tuple(
         TrainingSample(
             turn.board,
-            turn.legal_mask,
             turn.policy,
             value_for(outcome, turn.position.player),
             opponent_policy=replies[number] if number < len(replies) else None,
@@ -306,17 +308,16 @@ def _seen_from(
     game: Game[PositionT, MoveT],
     position: PositionT,
     following: PositionT,
-    policy: npt.NDArray[np.float32],
+    policy: SparsePolicy,
 ) -> SparsePolicy:
-    """`following` 의 정규형 프레임에 있는 `policy` 를 `position` 의 정규형 프레임으로 옮긴다."""
-    nonzero = np.flatnonzero(policy)
+    """`following` 의 정규형 프레임에 있는 `policy` 를 `position` 의 정규형 프레임으로 옮긴다.
+    확률이 0 인 행동은 뺀다."""
+    nonzero = np.flatnonzero(policy.probabilities)
     moved = [
-        game.to_canonical_action_index(
-            position, game.from_canonical_action_index(following, int(index))
-        )
-        for index in nonzero
+        game.to_canonical_action_index(position, game.from_canonical_action_index(following, index))
+        for index in policy.indices[nonzero].tolist()
     ]
-    return SparsePolicy(np.array(moved, dtype=np.int32), policy[nonzero])
+    return SparsePolicy(np.array(moved, dtype=np.int32), policy.probabilities[nonzero])
 
 
 def _short_values(turns: Sequence[Turn[Any]], outcome: Outcome, horizon: float) -> list[float]:

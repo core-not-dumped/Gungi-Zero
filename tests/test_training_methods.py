@@ -70,8 +70,7 @@ def sample(policy: tuple[float, float, float] = (0.5, 0.5, 0.0), **extras: Any) 
     """첫째·둘째 행동만 합법인 국면."""
     return TrainingSample(
         np.zeros((1, 1, 1), dtype=np.float32),
-        np.array([True, True, False]),
-        np.array(policy, dtype=np.float32),
+        SparsePolicy.over([0, 1], np.array(policy, dtype=np.float32)),
         extras.pop("value", 1.0),
         **extras,
     )
@@ -420,8 +419,7 @@ def test_every_step_moves_the_average_including_the_batch_norm() -> None:
     samples = [
         TrainingSample(
             generator.random(game.tensor_shape, dtype=np.float32),
-            np.ones(9, dtype=bool),
-            np.full(9, 1 / 9, dtype=np.float32),
+            SparsePolicy.over(range(9), np.full(9, 1 / 9, dtype=np.float32)),
             1.0,
         )
         for _ in range(8)

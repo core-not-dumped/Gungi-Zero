@@ -67,6 +67,9 @@ PUCT 의 미니 자가 대국도 같은 탐색 횟수·학습 값을 쓰지만 P
 두 설정을 함께 돌려 자가 대국 작업자를 2 로 줄였고, 여기 값(4)은 그대로다. 이 날짜 전의 미니
 속도 측정(`scripts.benchmark`, `docs/speedup.md`)은 탐색 100·판 100 의 값이라 그 뒤와 비교하지
 않는다.
+
+2026-12-03, 미들 군의의 처음 값을 더했다 (7단계, 티켓 02). 신경망 10x128 은 소유자가 정했고, 자가
+대국과 학습의 값은 미니의 것을 옮겼다. 학습으로 고른 값이 아니고 티켓 04 의 Optuna 에서 고른다.
 """
 
 from dataclasses import replace
@@ -241,3 +244,27 @@ MINI_GUNGI_GUMBEL_START_PLIES = (0, 8)
 # Gumbel 로 학습할 때 자가 대국의 Q 배율(`GUMBEL.c_scale` 을 바꾼다). 평가(`EVALUATION_GUMBEL`)는
 # 그대로다.
 MINI_GUNGI_GUMBEL_C_SCALE = 0.4
+
+# 미들 군의. 신경망 크기는 소유자가 정했고(스펙), 나머지는 미니에서 옮긴 처음 값이다. Gumbel 로
+# 학습한다 (스펙). 루트 노이즈와 temperature 수는 PUCT 로 바꿀 때만 쓴다.
+MIDDLE_GUNGI_SELF_PLAY = SelfPlayConfig(
+    simulations=40,
+    # 랜덤 AI 끼리의 평균 합법수 43.8 (스펙의 "측정"). 10 / 43.8 이다.
+    root_noise=RootNoise(alpha=0.23, epsilon=0.25),
+    # 랜덤 대국 길이의 중앙값 89수의 3분의 1.
+    exploration_moves=30,
+)
+# 정책 출력의 모양은 티켓 04 에서 짧게 학습해 고른다 (ADR-0013).
+MIDDLE_GUNGI_NETWORK = ResNetConfig(blocks=10, channels=128, policy_head="planes")
+MIDDLE_GUNGI_TRAINING = replace(
+    MINI_GUNGI_TRAINING,
+    self_play=MIDDLE_GUNGI_SELF_PLAY,
+    # 답 하나가 28.7KB 다(미니 7.1KB). 64판을 함께 둘 때 다시 쓰는 비율은 5,000개부터 늘지 않았다
+    # (2세대 신경망에서 9.5%). 두 배로 잡아 작업자 하나에 약 290MB 다.
+    evaluation_cache=10_000,
+)
+MIDDLE_GUNGI_EVALUATION_SIMULATIONS = 100
+# Gumbel 로 학습할 때의 자가 대국 시작과 Q 배율. 미니에서 옮긴 처음 값이다.
+MIDDLE_GUNGI_GUMBEL_INITIAL_START_FRACTION = MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION
+MIDDLE_GUNGI_GUMBEL_START_PLIES = MINI_GUNGI_GUMBEL_START_PLIES
+MIDDLE_GUNGI_GUMBEL_C_SCALE = MINI_GUNGI_GUMBEL_C_SCALE

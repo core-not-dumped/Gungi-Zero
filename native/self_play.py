@@ -22,6 +22,7 @@ from ai.self_play import (
     SampleExtras,
     SelfPlayConfig,
     SelfPlayResult,
+    SparsePolicy,
     Turn,
     finished_episode,
 )
@@ -192,7 +193,13 @@ def _episode(
     for move in moves:
         positions.append(game.play_known_legal(positions[-1], move))
     turns = [
-        Turn(position, board, mask, policy, search_value, surprise)
+        Turn(
+            position,
+            board,
+            SparsePolicy.over(np.flatnonzero(mask), policy),
+            search_value,
+            surprise,
+        )
         for position, board, mask, policy, search_value, surprise in zip(
             positions[:-1],
             played.boards,

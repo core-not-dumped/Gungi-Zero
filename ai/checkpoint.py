@@ -93,8 +93,8 @@ def save_network(network: torch.nn.Module, directory: Path, generation: int) -> 
 
 
 def load_network(game: Game[Any, Any], path: Path) -> ResNet:
-    """`game` 의 신경망으로 읽는다. 블록 수와 채널 수, 보조 머리는 가중치에서 읽는다. CPU 에
-    학습 모드로 올라오므로 쓰는 쪽이 장치와 평가 모드를 정한다."""
+    """`game` 의 신경망으로 읽는다. 블록 수와 채널 수, 정책 출력의 모양, 보조 머리는
+    가중치에서 읽는다. CPU 에 학습 모드로 올라오므로 쓰는 쪽이 장치와 평가 모드를 정한다."""
     state = torch.load(path, map_location="cpu", weights_only=True)
     network = ResNet(
         game.tensor_shape,

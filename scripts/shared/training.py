@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ai.logger import Logger, MemoryLogger
-from ai.resnet import ResNet
+from ai.resnet import POLICY_HEADS, ResNet
 from ai.training import seed_everything, train
 from scripts.shared.engines import self_player
 from scripts.shared.loggers import PrintingLogger
@@ -39,9 +39,13 @@ def config_hash(settings: Mapping[str, Any]) -> str:
     """학습 설정의 요약. 이어 할 때 달라도 되는 값(`_RESUMABLE_CHANGES`)은 넣지 않는다."""
     kept = {key: value for key, value in settings.items() if key not in _RESUMABLE_CHANGES}
     training = kept.get("training")
-    # 기본(Python)은 적지 않는다. 엔진을 고르기 전의 `resume.pt` 를 계속 이을 수 있게 한다.
+    # 기본(Python)은 적지 않는다. 엔진을 고르기 전의 `resume.pt` 를 계속 이을 수 있게 한다. 정책
+    # 출력의 모양도 같다.
     if isinstance(training, Mapping) and training.get("self_play_engine") == "python":
         kept["training"] = {k: v for k, v in training.items() if k != "self_play_engine"}
+    network = kept.get("network")
+    if isinstance(network, Mapping) and network.get("policy_head") == POLICY_HEADS[0]:
+        kept["network"] = {k: v for k, v in network.items() if k != "policy_head"}
     text = json.dumps(kept, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(text.encode()).hexdigest()
 

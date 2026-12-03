@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 import torch
 
-from ai.resnet import ResNet
+from ai.resnet import ResNet, ResNetConfig
 from scripts import rate
 from scripts.shared.openings import Openings, spread
 from scripts.shared.setups import SETUPS
@@ -189,6 +189,46 @@ def test_search_ais_join_the_ladder_and_get_their_own_ratings(
     metrics, step = run.logged[-1]
     assert step == 2
     assert set(metrics) == {"elo/search_1", "elo/search_2"}
+
+
+def test_weak_search_ais_bridge_random_and_the_shallowest_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    game = SETUPS["middle-gungi"].game
+    network = ResNet(
+        game.tensor_shape, game.action_space_size, ResNetConfig(1, 4, policy_head="planes")
+    )
+    torch.save(network.state_dict(), tmp_path / "generation-0001.pt")
+    run = FakeRun()
+    monkeypatch.setattr(rate, "start_wandb", lambda mode: run)
+
+    arguments = ["--game", "middle-gungi", "--checkpoint-dir", str(tmp_path), "--device", "cpu"]
+    arguments += ["--openings", "2", "--simulations", "2", "--weak-search"]
+    with pytest.raises(SystemExit):
+        rate.main([*arguments, "--search-depths", "2"])
+    with pytest.raises(SystemExit):
+        rate.main([*arguments, "--search-depths", "1", "--game", "mini-gungi"])
+    assert rate.main([*arguments, "--search-depths", "1"]) == 0
+
+    summary = json.loads(capsys.readouterr().out.splitlines()[-1])
+    played = {(pair["player"], pair["opponent"]) for pair in summary["pairs"]}
+    # 랜덤 AI(0) → 90% → 50% → 깊이 1(-1). 이웃끼리만 둔다.
+    assert {(-190, 0), (-150, -190), (-1, -150), (1, -1)} == played
+    assert [rated[:2] for rated in summary["weak_search_ratings"]] == [[1, 90], [1, 50]]
+    assert run.config["elo"]["weak_searches"] == [(1, 90), (1, 50)]
+    assert set(run.logged[-1][0]) == {
+        "elo/search_1",
+        "elo/weak_search_1_90",
+        "elo/weak_search_1_50",
+    }
+
+
+def test_the_weak_search_ais_link_up_to_the_deepest_one_that_joins() -> None:
+    # 랜덤 AI → 깊이 1 의 90%·50% → 깊이 1 → 깊이 2 의 10% → 깊이 2.
+    to_one = [(-190, 0), (-150, -190), (-1, -150)]
+
+    assert rate.weak_search_pairs([1]) == to_one
+    assert rate.weak_search_pairs([1, 2, 3]) == [*to_one, (-210, -1), (-2, -210)]
 
 
 def test_search_pairs_link_each_depth_to_random_the_shallower_depth_and_the_anchors() -> None:

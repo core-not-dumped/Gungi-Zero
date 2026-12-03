@@ -321,11 +321,13 @@ def assert_close(one, other) -> None:
     assert one.episode == other.episode
     for a, b in zip(one.samples, other.samples, strict=True):
         np.testing.assert_array_equal(a.board, b.board)
-        np.testing.assert_array_equal(a.legal_mask, b.legal_mask)
+        np.testing.assert_array_equal(a.policy.indices, b.policy.indices)
         assert a.board.dtype == b.board.dtype
-        assert a.legal_mask.dtype == b.legal_mask.dtype
-        assert a.policy.dtype == b.policy.dtype
-        np.testing.assert_allclose(a.policy, b.policy, rtol=0, atol=CLOSE)
+        assert a.policy.indices.dtype == b.policy.indices.dtype
+        assert a.policy.probabilities.dtype == b.policy.probabilities.dtype
+        np.testing.assert_allclose(
+            a.policy.probabilities, b.policy.probabilities, rtol=0, atol=CLOSE
+        )
         assert a.value == b.value
         assert a.short_values == pytest.approx(b.short_values, abs=CLOSE)
         assert a.search_value == pytest.approx(b.search_value, abs=CLOSE)

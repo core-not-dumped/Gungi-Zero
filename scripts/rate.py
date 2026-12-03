@@ -15,6 +15,12 @@ wandb 를 거치지 않으려면 `--wandb disabled` 를 쓴다.
 탐색 AI, 랜덤 AI 와 두는 세대들과 둔다. 탐색 AI 의 Elo 는 마지막 세대의 step 에 `elo/search_<깊이>`
 로 적는다.
 
+`--weak-search` 는 정한 확률로 아무 수나 두는 약한 탐색 AI 를 참가자로 더해, 미들 군의에서
+랜덤 AI 와 깊이 1 사이를, `--search-depths` 에 2 도 있으면 깊이 1 과 2 사이를 잇는다. 약한 탐색
+AI 는 이웃끼리만 두고, 랜덤 AI 와 바로 두는 다른 대진과 사이를 이은 깊이 2 대 1 은 뺀다 —
+전승에 가까운 대진은 가상의 무승부 때문에 점수 차이를 좁힌다 (ADR-0013). Elo 는 마지막 세대의 step 에
+`elo/weak_search_<깊이>_<확률>` 로 적는다.
+
 `--method gumbel` 은 세대들을 Gumbel 로 둔다(기본 PUCT). 탐색 AI·랜덤 AI 는 그대로다.
 
 `--generations` 로 일부 세대만 잰다. `--workers` 가 1 보다 크면 대진을 프로세스 여럿에 나눠
@@ -33,6 +39,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal
 
@@ -56,9 +63,13 @@ from scripts.shared.players import (
     RANDOM,
     SEARCH_DEPTHS,
     SEARCH_GAMES,
+    WEAK_SEARCH_GAMES,
+    WEAK_SEARCHES,
     checkpoint_player,
     search_number,
     search_player,
+    weak_search_number,
+    weak_search_player,
 )
 from scripts.shared.run_names import rating_name
 from scripts.shared.setups import SEARCH_METHODS, SETUPS
@@ -81,6 +92,21 @@ def search_pairs(depths: Sequence[int], anchored: Sequence[int]) -> list[tuple[i
             pairs.append((search_number(depth), search_number(depths[position - 1])))
         pairs += [(generation, search_number(depth)) for generation in anchored]
     return pairs
+
+
+def weak_searches_for(depths: Sequence[int]) -> list[tuple[int, int]]:
+    """참가자로 더하는 약한 탐색 AI. 그 깊이의 탐색 AI 도 참가할 때만이다."""
+    return [(depth, percent) for depth, percent in WEAK_SEARCHES if depth in depths]
+
+
+def weak_search_pairs(depths: Sequence[int]) -> list[tuple[int, int]]:
+    """랜덤 AI 부터 약한 탐색 AI 들과 그 깊이의 탐색 AI 까지 약한 순서로 세운 이웃끼리의 대진."""
+    weak = weak_searches_for(depths)
+    chain = [RANDOM]
+    for depth in sorted({depth for depth, _ in weak}):
+        chain += [weak_search_number(d, percent) for d, percent in weak if d == depth]
+        chain.append(search_number(depth))
+    return [(stronger, weaker) for weaker, stronger in pairwise(chain)]
 
 
 def start_wandb(mode: Literal["online", "offline", "disabled"]) -> Any:
@@ -117,6 +143,11 @@ class Table:
         setup = self._setup
         if generation == RANDOM:
             return lambda index: RandomAI(setup.game, index)
+        weak = {
+            weak_search_number(depth, percent): (depth, percent) for depth, percent in WEAK_SEARCHES
+        }
+        if generation in weak:
+            return lambda index: weak_search_player(setup, *weak[generation], seed=index)
         if generation < RANDOM:
             depth = -generation
             return lambda index: search_player(setup, depth, seed=index)
@@ -169,7 +200,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--opening-set",
         choices=OPENING_SETS,
         default=OPENING_SETS[0],
-        help="미니 군의의 시작 판 묶음 (ADR-0010). 기본은 시험 시작 판",
+        help="미니·미들 군의의 시작 판 묶음 (ADR-0010). 기본은 시험 시작 판",
     )
     parser.add_argument("--generations", type=int, nargs="+", help="이 세대들만 잰다. 기본은 전부")
     parser.add_argument(
@@ -178,6 +209,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         nargs="+",
         default=[],
         help=f"참가자로 더할 탐색 AI 의 깊이 (상대 패널은 {' '.join(map(str, SEARCH_DEPTHS))})",
+    )
+    parser.add_argument(
+        "--weak-search",
+        action="store_true",
+        help="랜덤 AI 와 탐색 AI 깊이 1 을 잇는 약한 탐색 AI 를 더한다 (--search-depths 1 과 함께)",
     )
     parser.add_argument("--workers", type=int, default=1, help="대진을 두는 프로세스 수")
     parser.add_argument(
@@ -189,6 +225,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     simulations = setup.evaluation_simulations if args.simulations is None else args.simulations
     if args.search_depths and setup.name not in SEARCH_GAMES:
         parser.error(f"--search-depths 는 {', '.join(SEARCH_GAMES)} 에만 있다")
+    if args.weak_search and setup.name not in WEAK_SEARCH_GAMES:
+        parser.error(f"--weak-search 는 {', '.join(WEAK_SEARCH_GAMES)} 에만 있다")
+    if args.weak_search and 1 not in args.search_depths:
+        parser.error("--weak-search 는 --search-depths 에 1 이 있어야 한다")
     if min([args.openings, simulations, args.workers, *args.search_depths]) < 1:
         parser.error("--openings, --simulations, --workers 는 1 이상이다")
     try:
@@ -217,6 +257,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     ]
     pairs += search_pairs(sorted(set(args.search_depths)), anchored)
+    weak = weak_searches_for(args.search_depths) if args.weak_search else []
+    if args.weak_search:
+        linked = {depth for depth, _ in weak}
+        bridged = {(search_number(d), search_number(d - 1)) for d in linked if d - 1 in linked}
+        pairs = [pair for pair in pairs if pair[1] != RANDOM and pair not in bridged]
+        pairs += weak_search_pairs(args.search_depths)
     wandb_run = start_wandb(args.wandb)
     wandb_run.name = rating_name(setup.name, args.checkpoint_dir)
     logger = TeeLogger(PrintingLogger(), WandbLogger(wandb_run))
@@ -238,6 +284,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "gaps": list(ELO_GAPS),
                 "anchored": anchored,
                 "search_depths": sorted(set(args.search_depths)),
+                "weak_searches": weak,
                 "prior_draws": ELO_PRIOR_DRAWS,
                 "simulations": simulations,
                 "method": args.method,
@@ -267,13 +314,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     searches = {
         depth: round(ratings[search_number(depth)], 1) for depth in sorted(set(args.search_depths))
     }
+    weak_ratings = [
+        (depth, percent, round(ratings[weak_search_number(depth, percent)], 1))
+        for depth, percent in weak
+    ]
     if searches:
         metrics = {f"elo/search_{depth}": rating for depth, rating in searches.items()}
+        metrics |= {f"elo/weak_search_{depth}_{p}": rating for depth, p, rating in weak_ratings}
         logger.log(metrics, step=curve[-1][0])
     wandb_run.finish()
     summary = {
         "ratings": curve,
         "search_ratings": list(searches.items()),
+        "weak_search_ratings": weak_ratings,
         "pairs": [asdict(score) for score in scores],
         "seconds": round(time.perf_counter() - started, 1),
     }

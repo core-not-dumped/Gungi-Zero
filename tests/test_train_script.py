@@ -9,9 +9,9 @@ import pytest
 from ai.checkpoint import checkpoint_path, load_network
 from ai.logger import MemoryLogger
 from ai.network import AuxiliaryHeads
-from ai.resnet import ResNetConfig
+from ai.resnet import SPLIT_POLICY_HEADS, ResNetConfig
 from games.mini_gungi import Gungi
-from scripts.shared.setups import SETUPS, GameSetup, gungi_variant
+from scripts.shared.setups import SETUPS, GameSetup, gungi_variant, with_method
 from scripts.shared.training import config_hash, run
 from scripts.train import main
 from tests.solver_helpers import SMALL_NANO
@@ -72,13 +72,45 @@ def test_tictactoe_has_no_termination_limits(tmp_path: Path) -> None:
     }
 
 
+def test_the_middle_variant_is_recorded_with_its_hand_and_pieces() -> None:
+    variant = SETUPS["middle-gungi"].variant
+
+    assert (variant["width"], variant["move_limit"], len(variant["pieces"])) == (7, 300, 10)
+    assert variant["hand"] == ["MAJOR_GENERAL", "LANCE", "RIDER"]
+    # 신경망 입력의 순서다.
+    assert variant["kinds"][:5] == ["MARSHAL", "GENERAL", "LANCE", "PAWN", "LIEUTENANT_GENERAL"]
+
+
+def test_the_middle_game_trains_on_both_split_outputs_and_resumes(tmp_path: Path) -> None:
+    setup = with_method(small("middle-gungi"), "gumbel")
+    training = replace(
+        setup.training,
+        self_play_workers=1,
+        soft_policy_weight=8.0,
+        opponent_policy_weight=0.15,
+        short_value_weight=0.6,
+    )
+    for head in SPLIT_POLICY_HEADS:
+        chosen = replace(setup, training=training, initial_start_fraction=1.0)
+        chosen = replace(chosen, network=ResNetConfig(1, 4, policy_head=head))
+        directory = tmp_path / head
+        run(chosen, logger=MemoryLogger(), generations=1, checkpoint_dir=directory, seed=0)
+        logger = MemoryLogger()
+        run(chosen, logger=logger, generations=2, checkpoint_dir=directory, seed=0, resume=True)
+
+        assert [step for step, _ in logger.records] == [2]
+        loaded = load_network(chosen.game, checkpoint_path(directory, 2))
+        assert loaded.config.policy_head == head
+        assert loaded.auxiliary == training.auxiliary_heads
+
+
 def test_the_hyperparameters_are_recorded(tmp_path: Path) -> None:
     logger = train_one_generation("tictactoe", tmp_path)
 
     config = logger.configuration
     assert (config["game"], config["seed"], config["generations"]) == ("tictactoe", 3, 1)
     assert config["device"] == "cpu"
-    assert config["network"] == {"blocks": 1, "channels": 4}
+    assert config["network"] == {"blocks": 1, "channels": 4, "policy_head": "flat"}
     assert config["training"]["batch_size"] == 4
     assert config["training"]["self_play"]["root_noise"]["alpha"] == 1.8
     # wandb 가 받을 수 있는 값들이다.
@@ -220,7 +252,7 @@ def test_the_command_overrides_the_hyperparameters(
 
     config = json.loads(capsys.readouterr().out.splitlines()[0])
     training = config["training"]
-    assert config["network"] == {"blocks": 2, "channels": 8}
+    assert config["network"] == {"blocks": 2, "channels": 8, "policy_head": "flat"}
     assert training["learning_rate"] == 0.0025
     assert training["steps_per_generation"] == 3
     assert training["buffer_generations"] == 7
@@ -355,3 +387,28 @@ def test_the_engine_is_part_of_the_resume_settings_but_not_the_default() -> None
     # 엔진을 고르기 전에 저장한 학습도 기본(Python)으로 이을 수 있다.
     assert summary(self_play_engine="python") == summary()
     assert summary(self_play_engine="rust") != summary()
+
+
+def test_the_shape_of_the_policy_output_is_part_of_the_resume_settings_but_not_the_default() -> (
+    None
+):
+    def summary(**network) -> str:
+        return config_hash({"network": {"blocks": 4, **network}})
+
+    # 모양을 고르기 전에 저장한 학습도 그때의 모양으로 이을 수 있다.
+    assert summary(policy_head="flat") == summary()
+    assert summary(policy_head="planes") != summary()
+
+
+def test_the_command_chooses_the_shape_of_the_policy_output(tmp_path: Path) -> None:
+    options = ["--game", "nano-gungi", "--policy-head", "products", "--blocks", "1"]
+    small = ["--channels", "4", "--simulations", "2", "--episodes-per-generation", "1"]
+    work = ["--steps-per-generation", "1", "--self-play-workers", "1"]
+    starts = ["--initial-start-fraction", "1"]
+
+    assert main(["--checkpoint-dir", str(tmp_path), *options, *small, *work, *starts]) == 0
+
+    loaded = load_network(SETUPS["nano-gungi"].game, tmp_path / "generation-0001.pt")
+    assert loaded.config.policy_head == "products"
+    with pytest.raises(SystemExit):
+        main(["--checkpoint-dir", str(tmp_path / "other"), "--policy-head", "unknown"])

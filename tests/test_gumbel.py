@@ -27,6 +27,7 @@ from scripts.shared.hyperparameters import (
 from scripts.shared.overrides import apply_overrides
 from scripts.shared.players import evaluation_search
 from scripts.shared.setups import SETUPS, with_method
+from tests.samples import dense_policy
 from tests.stub_networks import UniformNetwork
 from tests.test_mcts import (
     NANO_CAPTURE_OVER_REPETITION,
@@ -360,7 +361,7 @@ def test_gumbel_self_play_plays_the_chosen_move_and_keeps_the_improved_policy(se
     for move, sample in zip(played.episode.moves, played.samples, strict=True):
         result = search.search(position)
         assert move == result.chosen
-        np.testing.assert_array_equal(sample.policy, result.policy)
+        np.testing.assert_array_equal(dense_policy(game, sample), result.policy)
         position = game.apply_move(position, move)
 
 

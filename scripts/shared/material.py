@@ -42,19 +42,65 @@ PIECE_VALUE_CANDIDATES: dict[str, Mapping[PieceType, float]] = {
 PIECE_VALUES: Mapping[PieceType, float] = PIECE_VALUE_CANDIDATES["1-3-6"]
 
 
+def middle_piece_values(
+    samurai: float,
+    lance: float,
+    ninja: float,
+    major: float,
+    rider: float,
+    lieutenant: float,
+    general: float,
+) -> Mapping[PieceType, float]:
+    """미들 군의의 侍·槍·忍·小·馬·中·大 의 가치. 兵 은 1 이다."""
+    return {
+        **piece_values(1.0, lance, general),
+        PieceType.SAMURAI: samurai,
+        PieceType.NINJA: ninja,
+        PieceType.MAJOR_GENERAL: major,
+        PieceType.RIDER: rider,
+        PieceType.LIEUTENANT_GENERAL: lieutenant,
+    }
+
+
+# 미들 군의 리그의 후보 (侍·槍·忍·小·馬·中·大). 결과를 보기 전에 ADR-0013 에 적었다. 첫 번째가 처음
+# 안이고 스펙의 측정에 쓴 값이다.
+MIDDLE_PIECE_VALUE_CANDIDATES: dict[str, Mapping[PieceType, float]] = {
+    "draft": middle_piece_values(2.5, 3.0, 3.0, 3.0, 3.0, 5.0, 6.0),
+    "mobility": middle_piece_values(2.0, 2.5, 3.0, 3.0, 3.0, 6.5, 9.0),
+    "flat-minors": middle_piece_values(2.0, 2.0, 2.0, 2.0, 2.0, 4.0, 5.0),
+    "big-sliders": middle_piece_values(2.5, 3.0, 3.0, 3.0, 3.0, 7.0, 9.0),
+    "strong-ninja": middle_piece_values(2.5, 3.0, 4.0, 3.0, 3.0, 5.0, 6.0),
+}
+# 리그가 고른 값이다 (2026-12-03, ADR-0013). 둘째 mobility 와는 0.5점 차이였다.
+MIDDLE_PIECE_VALUES: Mapping[PieceType, float] = MIDDLE_PIECE_VALUE_CANDIDATES["big-sliders"]
+
+# 탐색 AI 를 두는 게임마다 가치표의 후보와 쓰는 가치표. 풀이가 있는 게임에는 없다 (ADR-0010).
+GAME_PIECE_VALUE_CANDIDATES = {
+    "mini-gungi": PIECE_VALUE_CANDIDATES,
+    "middle-gungi": MIDDLE_PIECE_VALUE_CANDIDATES,
+}
+GAME_PIECE_VALUES = {"mini-gungi": PIECE_VALUES, "middle-gungi": MIDDLE_PIECE_VALUES}
+
+
 def piece_values_fingerprint(values: Mapping[PieceType, float] = PIECE_VALUES) -> str:
     text = json.dumps({kind.name: value for kind, value in values.items()}, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
 def material(position: GungiPosition, values: Mapping[PieceType, float] = PIECE_VALUES) -> float:
-    """둘 차례인 쪽 말 가치의 합 - 상대 말 가치의 합. 탑 아래에 얼어 있는 말도 그 편의 말이다."""
-    side = SIDES[position.player]
+    """둘 차례인 쪽 말 가치의 합 - 상대 말 가치의 합. 탑 아래에 얼어 있는 말과 손패의 말도 그 편의
+    말이다."""
+    engine_position = position.engine_position
+    side = engine_position.side
     score = 0.0
-    for tower in position.engine_position.board:
+    for tower in engine_position.board:
         for piece in tower:
             value = values[piece.kind]
             score += value if piece.owner is side else -value
+    for kind in engine_position.hand(side):
+        score += values[kind]
+    for kind in engine_position.hand(side.opponent):
+        score -= values[kind]
     return score
 
 

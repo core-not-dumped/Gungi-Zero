@@ -97,7 +97,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--opening-set",
         choices=OPENING_SETS,
         default=OPENING_SETS[0],
-        help="미니 군의의 시작 판 묶음 (ADR-0010). 기본은 완료를 판정하는 시험 시작 판",
+        help="미니·미들 군의의 시작 판 묶음 (ADR-0010). 기본은 시험 시작 판",
     )
     args = parser.parse_args(argv)
     setup = SETUPS[args.game]
