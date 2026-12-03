@@ -105,6 +105,7 @@
 - 점수는 40세대 체크포인트가 연습 시작 판 50개에서 랜덤 AI·탐색 AI 깊이 1·2·3 과 선후를 바꿔 둔 승점의 합이다(최대 400, `scripts.shared.panel.CHEAP_OPPONENTS`). 시험 시작 판은 쓰지 않는다.
 - 점수가 높은 모양을 고른다. **차이가 10점 이하면 `planes`** 다(먼저 정한 기본이고 정책 머리가 작다). 시드 하나라 작은 차이는 잡음이다.
 - 고른 모양의 40세대가 상대 패널의 다섯 번째 상대(짧게 학습한 세대)가 된다. Optuna 를 시작한 뒤에는 바꾸지 않는다.
+- **결과 (2026-12-04)**: `planes` 188.0 (랜덤 AI 100, 깊이 1 67, 깊이 2 12, 깊이 3 9), `products` **254.5** (100, 92.5, 36, 26). 차이 66.5 로 10점을 넘어 **`products`** 를 골랐다(`.scratch/middle-gungi/runs/heads-score.json`). 학습은 각 약 18분이었다. `products` 의 40세대(`checkpoints/middle-short-products/generation-0040.pt`)가 패널의 다섯 번째 상대다. 시드 하나, 40세대라 긴 학습에서도 같다고 보장하지 않는다. 미들의 기본 `policy_head` 를 `products` 로 바꾼다.
 
 ## Considered Options
 

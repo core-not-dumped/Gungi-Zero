@@ -1,0 +1,16 @@
+{
+ "planes": {
+  "random": 100.0,
+  "search-1": 67.0,
+  "search-2": 12.0,
+  "search-3": 9.0,
+  "total": 188.0
+ },
+ "products": {
+  "random": 100.0,
+  "search-1": 92.5,
+  "search-2": 36.0,
+  "search-3": 26.0,
+  "total": 254.5
+ }
+}

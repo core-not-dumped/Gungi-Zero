@@ -254,8 +254,9 @@ MIDDLE_GUNGI_SELF_PLAY = SelfPlayConfig(
     # 랜덤 대국 길이의 중앙값 89수의 3분의 1.
     exploration_moves=30,
 )
-# 정책 출력의 모양은 티켓 04 에서 짧게 학습해 고른다 (ADR-0013).
-MIDDLE_GUNGI_NETWORK = ResNetConfig(blocks=10, channels=128, policy_head="planes")
+# 정책 출력의 모양은 티켓 04 에서 40세대씩 짧게 학습해 골랐다: `products` 254.5 점, `planes` 188.0 점
+# (ADR-0013 7절).
+MIDDLE_GUNGI_NETWORK = ResNetConfig(blocks=10, channels=128, policy_head="products")
 MIDDLE_GUNGI_TRAINING = replace(
     MINI_GUNGI_TRAINING,
     self_play=MIDDLE_GUNGI_SELF_PLAY,
