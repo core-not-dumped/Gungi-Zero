@@ -808,6 +808,41 @@ def test_a_middle_trial_plays_in_rust_and_needs_a_panel_checkpoint(
     assert "middle" in world["runs"][0].name
 
 
+def test_a_middle_trial_is_scored_once_by_the_last_checkpoint_on_a_smaller_panel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """미들은 탐색 AI 와의 채점이 학습보다 오래 걸려 (패널 100판에 약 55분, 2026-12-04) 중간 채점과
+    마지막 세 세대 채점을 하지 않는다."""
+    from scripts.shared.panel import PANEL_OPPONENTS
+
+    fake_world(monkeypatch, lambda number, generation: 0)
+    asked: list[tuple[int, tuple]] = []
+    options_seen: list[dict] = []
+
+    def fake_scorer(setup: Any, panel: Any, **options: Any):
+        options_seen.append(options)
+
+        def score(path: Path, method: str, names: Any) -> dict:
+            asked.append((int(path.stem.split("-")[1]), tuple(names)))
+            return {"total": 7.0}
+
+        return "panel-fingerprint", score
+
+    monkeypatch.setattr(optimize, "panel_scorer", fake_scorer)
+    checkpoint = tmp_path / "short.pt"
+    checkpoint.write_bytes(b"x")
+
+    optimize.main(
+        middle_arguments(tmp_path, "--trials", "1", "--panel-checkpoint", str(checkpoint))
+    )
+
+    [trial] = load(tmp_path, "middle-optuna").trials
+    generations = trial.user_attrs["generations"]
+    assert asked == [(generations, PANEL_OPPONENTS)]
+    assert options_seen[0]["openings"] == optimize.MIDDLE_PANEL_OPENINGS == 30
+    assert trial.value == 7.0
+
+
 def test_the_middle_batch_size_is_fixed_at_256_and_not_tuned() -> None:
     from scripts.optimize import suggest_mini
 

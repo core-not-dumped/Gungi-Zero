@@ -51,8 +51,9 @@ study 전체에서 끝낸(완료와 중단) 시도의 수이고, 함께 돌던 �
   정하고 Optuna 를 시작하면 바꾸지 않는다(지문이 study 에 남는다). 탐색 AI 깊이 3 을 뺄지는 측정해
   정한다(스펙). 빼면 `scripts.shared.players.SEARCH_DEPTHS` 와 함께 ADR 에 이유를 적는다.
 - 정책 출력의 모양은 `--policy-head planes|products` 로 정하고 study 에 남겨, 다르면 멈춘다.
-- 계산량(`MIDDLE_BUDGET`)과 작업자 수(`MIDDLE_SELF_PLAY_WORKERS`)는 **잠정**이다. 메모리와 시간을
-  재고 소유자가 정한다(티켓 04).
+- 채점이 학습보다 오래 걸려(패널 100판에 약 55분, 탐색 AI 깊이 2·3 이 대부분, 2026-12-04) 중간
+  채점과 가지치기는 없고, 마지막 세대 하나만 시작 판 `MIDDLE_PANEL_OPENINGS` 개(상대마다 60판)로
+  채점한다. 터미널은 둘, 자가 대국 작업자는 터미널마다 둘이다 (ADR-0013).
 """
 
 from __future__ import annotations
@@ -124,11 +125,16 @@ MINI_SELF_PLAY_WORKERS = 2
 # 100세대 x 100판 x 100회다. 터미널 4개가 함께 돌면 세대가 느려지므로, 시작한 뒤 첫 시도의 시간을
 # 보고 다시 정한다.
 MINI_BUDGET = 1_000_000
-# 미들 시도마다의 자가 대국 탐색 횟수의 합. **잠정**: 미니와 같다. 세대는 미니보다 느리고(2세대 시험
-# 약 40초, 64판 계산 2.9배), Rust 가 이를 얼마나 줄이는지 재고 소유자가 정한다 (티켓 04).
+# 미들 시도마다의 자가 대국 탐색 횟수의 합. 미니와 같다. 2026-12-04 에 재 보니 (Rust, 작업자 2,
+# 학습 스텝은 세대마다 고정) 판 100·탐색 100 이 세대당 40초(100세대, 약 67분), 판 300·탐색 300 이
+# 190초(11세대, 약 35분)다. 최대 메모리는 3.8~4.3GB 였다(버퍼가 차기 전).
 MIDDLE_BUDGET = 1_000_000
-# 미들 시도의 작업자 수. **잠정**: 메모리(작업자 하나 약 3GB 와 리플레이 버퍼)를 재고 정한다.
+# 미들 시도의 작업자 수. 터미널 둘이 함께 돈다. 버퍼가 가득 차면 터미널마다 최대 약 9GB 이고 셋은
+# 32GB 의 한도를 넘을 수 있다.
 MIDDLE_SELF_PLAY_WORKERS = 2
+# 미들 상대 패널의 시작 판 수(상대마다 두 배 판). 50개면 100판 채점에 약 55분(2026-12-04, 탐색 AI
+# 깊이 2·3 이 각 15·20분)이라 30개로 줄였다. 패널 지문은 시작 판을 포함하므로 study 에 남는다.
+MIDDLE_PANEL_OPENINGS = 30
 # 시도마다의 자가 대국 탐색 횟수의 합. 튜닝의 기준 설정(200판 x 100회 x 100세대)의 두 배다.
 BUDGET = 4_000_000
 # 세대가 너무 적으면 학습이라 할 수 없다.
@@ -453,6 +459,9 @@ def _mini_objective(
             args.budget, overrides["episodes_per_generation"], overrides["simulations"]
         )
         every, reports, final = report_schedule(generations)
+        if args.game == MIDDLE:
+            # 채점이 학습보다 비싸 중간 채점으로 학습을 끊어 아껴 봐야 손해다.
+            reports, final = [], final[-1:]
         if args.policy_head:
             overrides = {**overrides, "policy_head": args.policy_head}
         setup = apply_overrides(SETUPS[args.game], {**overrides, "checkpoint_every": every})
@@ -729,6 +738,7 @@ def _panel_scorer(
             panel,
             simulations=setup.evaluation_simulations,
             device=args.device,
+            **({"openings": MIDDLE_PANEL_OPENINGS} if args.game == MIDDLE else {}),
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))
