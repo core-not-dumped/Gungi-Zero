@@ -799,3 +799,23 @@ def test_a_middle_trial_plays_in_rust_and_needs_a_panel_checkpoint(
     assert "network" not in study.trials[0].params
     assert study.trials[0].params["considered"] == 16
     assert "middle" in world["runs"][0].name
+
+
+def test_the_middle_batch_size_is_fixed_at_256_and_not_tuned() -> None:
+    from scripts.optimize import suggest_mini
+
+    assert SETUPS["middle-gungi"].training.batch_size == 256
+    assert SETUPS["mini-gungi"].training.batch_size == 128
+    trial = optuna.trial.FixedTrial(
+        {
+            "learning_rate": 5e-4,
+            "steps_per_generation": 120,
+            "simulations": 64,
+            "episodes_per_generation": 250,
+            "buffer_generations": 12,
+            "initial_start_fraction": 0.6,
+            "c_scale": 0.5,
+            "considered": 16,
+        }
+    )
+    assert "batch_size" not in suggest_mini(trial, "gumbel", "middle-gungi")

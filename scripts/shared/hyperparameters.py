@@ -264,6 +264,9 @@ MIDDLE_GUNGI_TRAINING = replace(
     evaluation_cache=10_000,
 )
 MIDDLE_GUNGI_EVALUATION_SIMULATIONS = 100
+    # 소유자 결정(2026-12-04): 256 으로 고정한다. 미니는 128 이고 AlphaZero 계열은 256~4096 이다.
+    # Optuna 로 고르지 않는다 (티켓 04).
+    batch_size=256,
 # Gumbel 로 학습할 때의 자가 대국 시작과 Q 배율. 미니에서 옮긴 처음 값이다.
 MIDDLE_GUNGI_GUMBEL_INITIAL_START_FRACTION = MINI_GUNGI_GUMBEL_INITIAL_START_FRACTION
 MIDDLE_GUNGI_GUMBEL_START_PLIES = MINI_GUNGI_GUMBEL_START_PLIES
