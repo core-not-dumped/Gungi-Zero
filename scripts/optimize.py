@@ -4,8 +4,10 @@ uv run python -m scripts.optimize --trials 100      # 작업자 하나. 여러 �
 uv run python -m scripts.optimize --report          # 지금까지의 상위 시도
 uv run python -m scripts.optimize --game mini-gungi --trials 100   # 미니 (ADR-0010)
 uv run python -m scripts.optimize --game mini-gungi --confirm 17 --seed 1   # 다른 시드로 재확인
+uv run python -m scripts.optimize --game middle-gungi --panel-checkpoint <세대 파일> --trials 100
 
-`--game` 마다 study·journal·탐색 범위·채점·계산량 기본값이 다르다. 미니는 아래 "미니" 절을 본다.
+`--game` 마다 study·journal·탐색 범위·채점·계산량 기본값이 다르다. 미니는 아래 "미니" 절을,
+미들은 그 아래 "미들" 절을 본다.
 
 같은 `--journal` 파일을 쓰는 작업자들은 한 study 를 나눠 한다. `--trials` 는 작업자마다가 아니라
 study 전체에서 끝낸(완료와 중단) 시도의 수이고, 함께 돌던 작업자들 때문에 조금 넘을 수 있다.
@@ -35,6 +37,20 @@ study 전체에서 끝낸(완료와 중단) 시도의 수이고, 함께 돌던 �
   `<study>-confirm` 에 적는다. 중간에 중단하지 않는다. 번호를 터미널마다 하나씩 주면 함께 돈다.
   재확인은 시드 하나로 시도마다 한 번이다. `--report` 는 원래 점수와 재확인 점수의 평균을 높은
   순으로 덧붙인다. 상위 3개가 다 끝난 뒤 평균이 가장 높은 설정을 사람이 고른다 (ADR-0010).
+
+## 미들 (ADR-0013)
+
+미니와 같은 방식(Gumbel, 상대 패널 승점, `--confirm`)이다. 다른 점:
+
+- 신경망은 10x128 로 고정이라 `network` 를 고르지 않고, Gumbel 의 후보 수(`considered`, 8·16·32)를
+  더 고른다. 평균 합법수가 미니 14.7, 미들 43.8 이라서다 (스펙).
+- 자가 대국은 Rust 로 둔다(`self_play_engine="rust"`, ADR-0012). Rust 모듈이 없으면 학습이 멈춘다.
+- 상대 패널의 다섯 번째 상대(짧게 학습한 세대)는 아직 없어 `--panel-checkpoint` 가 필수다. 이것을
+  정하고 Optuna 를 시작하면 바꾸지 않는다(지문이 study 에 남는다). 탐색 AI 깊이 3 을 뺄지는 측정해
+  정한다(스펙). 빼면 `scripts.shared.players.SEARCH_DEPTHS` 와 함께 ADR 에 이유를 적는다.
+- 정책 출력의 모양은 `--policy-head planes|products` 로 정하고 study 에 남겨, 다르면 멈춘다.
+- 계산량(`MIDDLE_BUDGET`)과 작업자 수(`MIDDLE_SELF_PLAY_WORKERS`)는 **잠정**이다. 메모리와 시간을
+  재고 소유자가 정한다(티켓 04).
 """
 
 from __future__ import annotations
@@ -57,7 +73,14 @@ from scripts.shared.dev_trials import DEV_CACHE, cached_dev_trials
 from scripts.shared.grading import grade_trials
 from scripts.shared.loggers import WANDB_PROJECT, PrintingLogger, TeeLogger, WandbLogger
 from scripts.shared.overrides import apply_overrides
-from scripts.shared.panel import CHEAP_OPPONENTS, MINI_PANEL, PANEL_OPPONENTS, Panel, panel_scorer
+from scripts.shared.panel import (
+    CHEAP_OPPONENTS,
+    MINI_PANEL,
+    PANEL_OPPONENTS,
+    Panel,
+    file_sha256,
+    panel_scorer,
+)
 from scripts.shared.setups import SETUPS, GameSetup
 from scripts.shared.solution import SOLUTION_PATH, load_solution_of
 from scripts.shared.training import CHECKPOINT_ROOT
@@ -65,12 +88,22 @@ from scripts.shared.training import run as train_run
 
 GAME = "nano-gungi"
 MINI = "mini-gungi"
-GAMES = (GAME, MINI)
+MIDDLE = "middle-gungi"
+GAMES = (GAME, MINI, MIDDLE)
 # git 에 넣지 않는다.
 JOURNAL_PATH = Path("optuna/nano.journal")
 STUDY_NAME = "nano-optuna"
 MINI_JOURNAL_PATH = Path("optuna/mini.journal")
 MINI_STUDY_NAME = "mini-optuna"
+MIDDLE_JOURNAL_PATH = Path("optuna/middle.journal")
+MIDDLE_STUDY_NAME = "middle-optuna"
+# 폴더와 wandb run 이름에 쓰는 게임 이름.
+RUN_PREFIXES = {MINI: "mini", MIDDLE: "middle"}
+MINI_BUFFER_RANGE = (5, 40)
+# 세대 수. **잠정**: 상한은 샘플 한 건의 메모리를 재고 다시 정한다 (티켓 04).
+MIDDLE_BUFFER_RANGE = (10, 100)
+# Gumbel 의 후보 수 (스펙).
+MIDDLE_CONSIDERED = (8, 16, 32)
 # 미니의 자가 대국 탐색 방식. 4단계가 고르고 티켓 01 의 짧은 학습이 미니에서 확인했다 (ADR-0010).
 MINI_METHOD = "gumbel"
 # 미니 시도의 자가 대국 작업자 프로세스 수. 티켓 01 의 측정에서 2·4·8 의 속도가 같았고, 프로세스
@@ -81,6 +114,11 @@ MINI_SELF_PLAY_WORKERS = 2
 # 100세대 x 100판 x 100회다. 터미널 4개가 함께 돌면 세대가 느려지므로, 시작한 뒤 첫 시도의 시간을
 # 보고 다시 정한다.
 MINI_BUDGET = 1_000_000
+# 미들 시도마다의 자가 대국 탐색 횟수의 합. **잠정**: 미니와 같다. 세대는 미니보다 느리고(2세대 시험
+# 약 40초, 64판 계산 2.9배), Rust 가 이를 얼마나 줄이는지 재고 소유자가 정한다 (티켓 04).
+MIDDLE_BUDGET = 1_000_000
+# 미들 시도의 작업자 수. **잠정**: 메모리(작업자 하나 약 3GB 와 리플레이 버퍼)를 재고 정한다.
+MIDDLE_SELF_PLAY_WORKERS = 2
 # 시도마다의 자가 대국 탐색 횟수의 합. 튜닝의 기준 설정(200판 x 100회 x 100세대)의 두 배다.
 BUDGET = 4_000_000
 # 세대가 너무 적으면 학습이라 할 수 없다.
@@ -158,25 +196,34 @@ _MINI_FIRST_BY_METHOD: dict[str, dict[str, float]] = {
 }
 
 
-def suggest_mini(trial: optuna.trial.BaseTrial, method: str = MINI_METHOD) -> dict[str, Any]:
+def suggest_mini(
+    trial: optuna.trial.BaseTrial, method: str = MINI_METHOD, game: str = MINI
+) -> dict[str, Any]:
     """미니 시도의 값 (ADR-0010). 범위는 옮겨 온 값(lr 1e-3, 스텝 200, 탐색 100, 판 100, 버퍼 10,
     4x64)을 두고 나노의 범위(`docs/hyperparameter-search.md`)에서 넓혔다. 나노 t056 의 lr 1e-3 이
     범위 끝이었다. 탐색의 아래 끝 32 는 나노의 상위 설정이 범위 아래에 몰렸고 4단계의 Gumbel 이 32
-    에서도 강했기 때문이다. c_scale 은 mctx 기본 0.1 과 논문의 1.0 을 안에 둔다."""
+    에서도 강했기 때문이다. c_scale 은 mctx 기본 0.1 과 논문의 1.0 을 안에 둔다.
+    미들은 신경망 크기를 고르지 않고(10x128), Gumbel 의 후보 수를 고른다."""
+    # 미들은 한 판이 길어(랜덤 대국 길이 중앙값 89수) 버퍼를 더 넓게 본다. 상한은 메모리로 정한다.
+    buffer_range = MIDDLE_BUFFER_RANGE if game == MIDDLE else MINI_BUFFER_RANGE
     values: dict[str, Any] = {
         "method": method,
         "learning_rate": trial.suggest_float("learning_rate", 1e-4, 3e-3, log=True),
         "steps_per_generation": trial.suggest_int("steps_per_generation", 50, 400, log=True),
         "simulations": trial.suggest_int("simulations", 32, 200, step=4),
         "episodes_per_generation": trial.suggest_int("episodes_per_generation", 50, 300, step=50),
-        "buffer_generations": trial.suggest_int("buffer_generations", 5, 40),
+        "buffer_generations": trial.suggest_int("buffer_generations", *buffer_range),
     }
     if method == "gumbel":
         values["initial_start_fraction"] = trial.suggest_float("initial_start_fraction", 0.1, 0.9)
         values["c_scale"] = trial.suggest_float("c_scale", 0.03, 1.0, log=True)
+        if game == MIDDLE:
+            values["considered"] = trial.suggest_categorical("considered", list(MIDDLE_CONSIDERED))
     if method == "puct":
         values["c_puct"] = trial.suggest_float("c_puct", 1.0, 3.0)
         values["dirichlet_epsilon"] = trial.suggest_float("dirichlet_epsilon", 0.15, 0.35)
+    if game == MIDDLE:
+        return values
     blocks, channels = NETWORKS[trial.suggest_categorical("network", list(NETWORKS))]
     return {**values, "blocks": blocks, "channels": channels}
 
@@ -184,7 +231,14 @@ def suggest_mini(trial: optuna.trial.BaseTrial, method: str = MINI_METHOD) -> di
 def first_trials(game: str, method: str = MINI_METHOD) -> tuple[dict[str, Any], ...]:
     if game == GAME:
         return FIRST_TRIALS
-    return tuple({**params, **_MINI_FIRST_BY_METHOD[method]} for params in MINI_FIRST_TRIALS)
+    first = tuple({**params, **_MINI_FIRST_BY_METHOD[method]} for params in MINI_FIRST_TRIALS)
+    if game == MIDDLE:
+        # 신경망은 고정이고, 후보 수는 미니의 16 이다.
+        extra = {"considered": 16} if method == "gumbel" else {}
+        return tuple(
+            {**{k: v for k, v in params.items() if k != "network"}, **extra} for params in first
+        )
+    return first
 
 
 def generations_for(budget: int, episodes: float, simulations: float) -> int:
@@ -235,17 +289,20 @@ def start_wandb(mode: Literal["online", "offline", "disabled"], study: str) -> A
     )
 
 
-def run_name(number: int, params: Mapping[str, Any]) -> str:
+def run_name(number: int, params: Mapping[str, Any], prefix: str = "mini") -> str:
     # c_puct 와 temperature 수를 함께 고르는 것은 나노뿐이다.
     if "exploration_moves" not in params:
         gumbel = ""
         if "c_scale" in params:
             gumbel = f" 시작{params['initial_start_fraction']:.2f} c{params['c_scale']:.2g}"
+        if "considered" in params:
+            gumbel += f" 후보{params['considered']}"
+        network = f" · {params['network']}" if "network" in params else ""
         return (
-            f"mini t{number:03d} · 버퍼{params['buffer_generations']}"
+            f"{prefix} t{number:03d} · 버퍼{params['buffer_generations']}"
             f" 판{params['episodes_per_generation']} 탐색{params['simulations']}"
             f" 스텝{params['steps_per_generation']} lr{params['learning_rate']:.2g}{gumbel}"
-            f" · {params['network']}"
+            f"{network}"
         )
     return (
         f"t{number:03d} · 버퍼{params['buffer_generations']}"
@@ -369,26 +426,31 @@ def _mini_objective(
     def objective(trial: optuna.Trial) -> float:
         # 재확인 시도는 넣을 때 정한 시드로 학습한다.
         seed = trial.user_attrs.get("seed", args.seed)
-        overrides = suggest_mini(trial, args.method)
+        overrides = suggest_mini(trial, args.method, args.game)
         generations = generations_for(
             args.budget, overrides["episodes_per_generation"], overrides["simulations"]
         )
         every, reports, final = report_schedule(generations)
-        setup = apply_overrides(SETUPS[MINI], {**overrides, "checkpoint_every": every})
+        if args.policy_head:
+            overrides = {**overrides, "policy_head": args.policy_head}
+        setup = apply_overrides(SETUPS[args.game], {**overrides, "checkpoint_every": every})
         training = replace(setup.training, self_play_workers=args.self_play_workers)
+        if args.game == MIDDLE:
+            training = replace(training, self_play_engine="rust")
         setup = replace(setup, training=training)
         started = datetime.now()
         # 재확인 study 의 번호는 따로 매겨져, 폴더와 run 이름에 원래 번호와 시드를 쓴다.
         source = trial.user_attrs.get("source")
         label = f"t{trial.number:03d}" if source is None else f"confirm-t{source:03d}-seed{seed}"
-        directory = args.checkpoint_root / f"mini-{label}-{started:%Y%m%d-%H%M%S}"
+        prefix = RUN_PREFIXES[args.game]
+        directory = args.checkpoint_root / f"{prefix}-{label}-{started:%Y%m%d-%H%M%S}"
         trial.set_user_attr("generations", generations)
         trial.set_user_attr("checkpoint_dir", str(directory))
 
         wandb_run = start_wandb(args.wandb, trial.study.study_name)
-        name = run_name(trial.number, trial.params)
+        name = run_name(trial.number, trial.params, prefix)
         if source is not None:
-            name = f"재확인 시드{seed} · {run_name(source, trial.params)}"
+            name = f"재확인 시드{seed} · {run_name(source, trial.params, prefix)}"
         wandb_run.name = name
         logger = TeeLogger(PrintingLogger(), WandbLogger(wandb_run))
 
@@ -526,8 +588,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--self-play-workers",
         type=int,
-        default=MINI_SELF_PLAY_WORKERS,
-        help="미니: 시도마다의 자가 대국 작업자 프로세스 수 (두는 수는 같다)",
+        help="미니·미들: 시도마다의 자가 대국 작업자 프로세스 수 (두는 수는 같다). "
+        f"기본은 미니 {MINI_SELF_PLAY_WORKERS}, 미들 {MIDDLE_SELF_PLAY_WORKERS}",
+    )
+    parser.add_argument(
+        "--policy-head",
+        choices=("flat", "planes", "products"),
+        help="미들: 정책 출력의 모양. 주지 않으면 게임의 기본이다 (ADR-0013)",
     )
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--solution", type=Path, default=SOLUTION_PATH)
@@ -542,14 +609,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="미니: 이 번호의 끝난 시도를 --seed 로 다시 학습한다",
     )
     args = parser.parse_args(argv)
-    mini = args.game == MINI
-    args.study = args.study or (MINI_STUDY_NAME if mini else STUDY_NAME)
-    args.journal = args.journal or (MINI_JOURNAL_PATH if mini else JOURNAL_PATH)
-    args.budget = args.budget or (MINI_BUDGET if mini else BUDGET)
+    mini = args.game in (MINI, MIDDLE)
+    defaults = {
+        GAME: (STUDY_NAME, JOURNAL_PATH, BUDGET, MINI_SELF_PLAY_WORKERS),
+        MINI: (MINI_STUDY_NAME, MINI_JOURNAL_PATH, MINI_BUDGET, MINI_SELF_PLAY_WORKERS),
+        MIDDLE: (
+            MIDDLE_STUDY_NAME,
+            MIDDLE_JOURNAL_PATH,
+            MIDDLE_BUDGET,
+            MIDDLE_SELF_PLAY_WORKERS,
+        ),
+    }[args.game]
+    args.study = args.study or defaults[0]
+    args.journal = args.journal or defaults[1]
+    args.budget = args.budget or defaults[2]
+    if args.self_play_workers is None:
+        args.self_play_workers = defaults[3]
     if min(args.trials, args.budget, args.self_play_workers) < 1:
         parser.error("--trials, --budget, --self-play-workers 는 1 이상이다")
     if args.confirm and not mini:
-        parser.error("--confirm 은 미니에만 있다")
+        parser.error("--confirm 은 미니와 미들에만 있다")
+    if args.policy_head and args.game != MIDDLE:
+        parser.error("--policy-head 는 미들에만 있다")
 
     storage = open_storage(args.journal)
     if args.report:
@@ -605,14 +686,26 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _panel_scorer(
     parser: argparse.ArgumentParser, args: argparse.Namespace
 ) -> tuple[str, Callable[[Path, str, Sequence[str]], Mapping[str, float]]]:
-    panel = MINI_PANEL
-    if args.panel_checkpoint is not None:
-        panel = Panel(args.panel_checkpoint, panel.checkpoint_method, panel.checkpoint_sha256)
+    setup = SETUPS[args.game]
+    if args.panel_checkpoint is None:
+        if args.game == MIDDLE:
+            parser.error("미들 상대 패널의 짧게 학습한 세대를 --panel-checkpoint 로 준다")
+        panel = MINI_PANEL
+    elif args.game == MINI:
+        panel = Panel(
+            args.panel_checkpoint, MINI_PANEL.checkpoint_method, MINI_PANEL.checkpoint_sha256
+        )
+    else:
+        # 새 패널이라 파일의 sha256 이 지문이 된다. 탐색 방식은 학습한 방식(`--method`)이다.
+        try:
+            panel = Panel(args.panel_checkpoint, args.method, file_sha256(args.panel_checkpoint))
+        except OSError as error:
+            parser.error(str(error))
     try:
         return panel_scorer(
-            SETUPS[MINI],
+            setup,
             panel,
-            simulations=SETUPS[MINI].evaluation_simulations,
+            simulations=setup.evaluation_simulations,
             device=args.device,
         )
     except (OSError, ValueError) as error:
@@ -636,8 +729,11 @@ def _optimize_mini(
     parser: argparse.ArgumentParser, args: argparse.Namespace, study: optuna.Study
 ) -> int:
     fingerprint, score = _panel_scorer(parser, args)
-    _keep_the_same(parser, study, {"panel": fingerprint, "method": args.method, "seed": args.seed})
-    enqueue_first_trials(study, args.journal, first_trials(MINI, args.method))
+    fixed = {"panel": fingerprint, "method": args.method, "seed": args.seed}
+    if args.policy_head:
+        fixed["policy_head"] = args.policy_head
+    _keep_the_same(parser, study, fixed)
+    enqueue_first_trials(study, args.journal, first_trials(args.game, args.method))
     torch.set_num_threads(1)
     finished = (optuna.trial.TrialState.COMPLETE, optuna.trial.TrialState.PRUNED)
     if len(study.get_trials(deepcopy=False, states=finished)) < args.trials:
@@ -674,6 +770,8 @@ def _confirm_mini(
         parser.error(f"--seed 는 원래 study 의 시드({args.seed})와 달라야 한다")
     fingerprint, score = _panel_scorer(parser, args)
     shared = {"budget": args.budget, "panel": fingerprint, "method": args.method}
+    if args.policy_head:
+        shared["policy_head"] = args.policy_head
     _keep_the_same(parser, source, shared)
     study = optuna.create_study(
         study_name=confirm_study_name(args.study),

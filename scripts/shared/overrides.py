@@ -25,6 +25,8 @@ _INTEGERS = (
     "blocks",
     "channels",
     "learning_rate_decay_generations",
+    # Gumbel 루트의 후보 수 (`GumbelConfig.considered`). 평가는 바꾸지 않는다.
+    "considered",
 )
 _REALS = (
     "learning_rate",
@@ -89,10 +91,13 @@ def apply_overrides(setup: GameSetup, overrides: Mapping[str, Any]) -> GameSetup
             raise ValueError(f"루트 노이즈가 없는 탐색 방식이다: {sorted(noise_overrides)}")
         noise = replace(noise, **noise_overrides)
     gumbel = setup.training.self_play.gumbel
-    if "c_scale" in overrides:
+    gumbel_overrides = {
+        name: overrides[name] for name in ("c_scale", "considered") if name in overrides
+    }
+    if gumbel_overrides:
         if gumbel is None:
-            raise ValueError("c_scale 은 Gumbel 탐색의 값이다")
-        gumbel = replace(gumbel, c_scale=overrides["c_scale"])
+            raise ValueError(f"Gumbel 탐색의 값이다: {sorted(gumbel_overrides)}")
+        gumbel = replace(gumbel, **gumbel_overrides)
     self_play = replace(
         setup.training.self_play, root_noise=noise, gumbel=gumbel, **chosen(SelfPlayConfig)
     )

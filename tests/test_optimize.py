@@ -712,3 +712,90 @@ def test_a_mini_trial_uses_few_self_play_workers_to_spare_memory(
 
     [(setup, _)] = world["setups"]
     assert setup.training.self_play_workers == workers
+
+
+def middle_arguments(tmp_path: Path, *more: str) -> list[str]:
+    return ["--game", "middle-gungi", *arguments(tmp_path, *more)]
+
+
+def test_the_middle_values_keep_the_network_and_add_the_gumbel_candidates() -> None:
+    from scripts.optimize import suggest_mini
+
+    study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=0))
+    seen: dict[str, list] = {}
+    for _ in range(200):
+        trial = study.ask()
+        suggest_mini(trial, "gumbel", "middle-gungi")
+        for name, value in trial.params.items():
+            seen.setdefault(name, []).append(value)
+        study.tell(trial, 0.0)
+
+    # 신경망 크기는 고르지 않고, 후보 수가 8·16·32 에서 고른 값이다 (스펙).
+    assert "network" not in seen
+    assert set(seen["considered"]) == {8, 16, 32}
+    assert 10 <= min(seen["buffer_generations"]) < 20
+    assert 80 < max(seen["buffer_generations"]) <= 100
+
+    setup = optimize.apply_overrides(
+        SETUPS["middle-gungi"],
+        suggest_mini(
+            optuna.trial.FixedTrial(
+                {
+                    "learning_rate": 5e-4,
+                    "steps_per_generation": 120,
+                    "simulations": 64,
+                    "episodes_per_generation": 250,
+                    "buffer_generations": 12,
+                    "initial_start_fraction": 0.6,
+                    "c_scale": 0.5,
+                    "considered": 32,
+                }
+            ),
+            "gumbel",
+            "middle-gungi",
+        ),
+    )
+    assert setup.training.self_play.gumbel is not None
+    assert setup.training.self_play.gumbel.considered == 32
+    assert (setup.network.blocks, setup.network.channels) == (10, 128)
+
+
+def test_a_middle_trial_plays_in_rust_and_needs_a_panel_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = fake_world(monkeypatch, lambda number, generation: 0)
+    seen: list[Any] = []
+
+    def fake_scorer(setup: Any, panel: Any, **options: Any):
+        seen.append((setup.name, panel))
+        return "panel-fingerprint", lambda path, method, names: {"total": 1.0}
+
+    monkeypatch.setattr(optimize, "panel_scorer", fake_scorer)
+    checkpoint = tmp_path / "short.pt"
+    checkpoint.write_bytes(b"x")
+
+    # 짧게 학습한 세대가 아직 없으면 시작하지 않는다.
+    with pytest.raises(SystemExit):
+        optimize.main(middle_arguments(tmp_path, "--trials", "1"))
+
+    optimize.main(
+        middle_arguments(
+            tmp_path,
+            "--trials",
+            "1",
+            "--panel-checkpoint",
+            str(checkpoint),
+            "--policy-head",
+            "products",
+        )
+    )
+
+    study = load(tmp_path, "middle-optuna")
+    assert study.user_attrs["policy_head"] == "products"
+    assert seen[0][0] == "middle-gungi"
+    [(setup, _)] = world["setups"]
+    assert setup.training.self_play_engine == "rust"
+    assert setup.network.policy_head == "products"
+    assert "network" not in study.trials[0].params
+    assert study.trials[0].params["considered"] == 16
+    assert "middle" in world["runs"][0].name
