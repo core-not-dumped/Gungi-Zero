@@ -54,3 +54,7 @@ mini depth 1 vs 0: [1937, 0, 63] elo 595 95% 550 651
 mini depth 2 vs 1: [1973, 2, 25] elo 752 95% 690 837
 mini depth 3 vs 2: [1727, 114, 159] score 0.8920 elo 367 95% 329 407 seconds 276
 mini depth 3 vs 1: [1987, 0, 13] score 0.9935 elo 874 95% 790 1009 seconds 104
+
+깊이 2 와 3 사이 (시험 시작 판, 400판씩, 2026-12-04)
+(3, 20) vs (2, 0): [305, 2, 93] score 0.7650 elo 205 95% 172 242 seconds 670
+(3, 0) vs (3, 20): [312, 0, 88] score 0.7800 elo 220 95% 182 260 seconds 974
