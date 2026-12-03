@@ -48,7 +48,7 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 - `uv run python -m scripts.build_rust` — 컴파일한 모듈 `gungi_rust` 를 빌드해 지금의 파이썬 환경에 넣는다(Windows·리눅스 같은 명령). Rust(`rust-toolchain.toml` 의 버전)와 maturin(`uv tool install maturin==1.16.0`)이 있어야 하고, 설치한 stable 이 같은 버전이면 그것을 쓴다. `--offline` 은 crate 를 내려받지 않는다. `uv sync` 는 이 모듈을 지우므로 다시 빌드한다(`uv run` 은 지우지 않는다).
 - `scripts.train --self-play-engine rust` 로 고른다. 기본은 Python 이고, 군의의 Gumbel 자가 대국만 Rust 로 둔다. 같은 시드·같은 신경망에서 같은 수를 둔다. `TrainingConfig.self_play_engine` 이 학습 기록에 남고 엔진을 바꾸면 이어 하지 못한다(기본은 해시에 넣지 않아 예전 `resume.pt` 를 이을 수 있다). PUCT·틱택토·채점·대국 화면은 Python 이다.
 - **규칙·신경망 입력·Gumbel 탐색·답 기억은 Python 과 `rust/` 두 곳에 있다.** `engine/rules.py`·`engine/position.py`·`games/mini_gungi.py`·`ai/gumbel.py`·`ai/self_play.py`·`ai/batched.py` 의 계산을 바꾸면 `rust/src/` 도 함께 고치고 다시 빌드해 `tests/test_native.py` 를 돌린다. 이 테스트는 모듈이 없으면 로컬에서 건너뛰고 CI 에서는 실패한다. 사거리 표와 변형 설정은 Python 이 넘기므로 `engine/movement.py` 만 고친다.
-- `scripts.benchmark --method gumbel --engine python rust` 로 속도를 견준다. 미니(B 1020세대, 탐색 40, 200판)의 자가 대국은 작업자 2 에서 16.8 → 3.5초, Rust 는 작업자 1 이 더 빠르다(2.8초) (`docs/speedup.md`).
+- `scripts.benchmark --method gumbel --engine python rust` 로 속도를 견준다. 미니(B 1020세대, 탐색 40, 200판)의 자가 대국은 작업자 2 에서 16.8 → 3.5초였고, Rust 는 작업자 1 이 더 빠르다(2.8초). 그 뒤 CUDA graph 를 판 수별(8·16·32·64)로 나눠 작업자 1 이 2.4초다 (`docs/speedup.md`).
 
 ### 탐색 방식 (4단계)
 
