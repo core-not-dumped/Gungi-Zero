@@ -1,4 +1,5 @@
 """말의 사거리 표. 공식 룰북의 컬러 이미지를 2차 자료가 재구성한 값이라 바뀔 수 있다 (ADR-0002).
+뒤의 다섯 말은 공식 표의 사진과도 대조했다.
 
 값을 바꿀 때는 이 모듈만 고친다.
 """
@@ -44,4 +45,15 @@ MOVEMENT: dict[PieceType, tuple[Ray, ...]] = {
     PieceType.LANCE: _rays(((0, 1),), 2) + _rays(((-1, 1), (1, 1), (0, -1)), 1),
     # 兵: 전방 또는 후방 1칸.
     PieceType.PAWN: _rays(((0, 1), (0, -1)), 1),
+    # 아래 다섯 말은 동봉된 「駒の動き 早見表」 사진과 대조했다 (.scratch/middle-gungi/spec.md).
+    # 中: 대각 무제한, 직선 1칸.
+    PieceType.LIEUTENANT_GENERAL: _rays(DIAGONALS, None) + _rays(ORTHOGONALS, 1),
+    # 侍: 전방, 전방대각, 후방 1칸.
+    PieceType.SAMURAI: _rays(((0, 1), (-1, 1), (1, 1), (0, -1)), 1),
+    # 忍: 대각 2칸.
+    PieceType.NINJA: _rays(DIAGONALS, 2),
+    # 小: 후방대각을 뺀 6방향 1칸.
+    PieceType.MAJOR_GENERAL: _rays((*ORTHOGONALS, (-1, 1), (1, 1)), 1),
+    # 馬: 전후 2칸, 측면 1칸.
+    PieceType.RIDER: _rays(((0, 1), (0, -1)), 2) + _rays(((-1, 0), (1, 0)), 1),
 }

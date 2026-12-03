@@ -15,10 +15,10 @@ import pytest
 from ai.self_play import play_self_play_episodes
 from engine.position import Position
 from games.base import Outcome, Player
+from games.middle_gungi import MIDDLE_GUNGI
 from games.mini_gungi import (
     MARSHAL_ONLY,
     MINI_GUNGI,
-    PLANE_KINDS,
     PLANE_TIERS,
     SINGLE_TIER,
     EndReason,
@@ -35,15 +35,16 @@ VARIANTS = {
     "nano": NANO_GUNGI,
     "mini": MINI_GUNGI,
 }
+WITH_HANDS = {**VARIANTS, "middle": MIDDLE_GUNGI}
 
 
 def reference_earlier_occurrences(position: Position) -> int:
-    """경로를 끝까지 걸어 이 판 + 차례가 앞서 나온 횟수를 센다."""
-    key = (position.board, position.side)
+    """경로를 끝까지 걸어 이 판 + 차례 + 손패가 앞서 나온 횟수를 센다."""
+    key = (position.board, position.side, position.hands)
     earlier = position.previous
     count = 0
     while earlier is not None:
-        count += (earlier.board, earlier.side) == key
+        count += (earlier.board, earlier.side, earlier.hands) == key
         earlier = earlier.previous
     return count
 
@@ -60,8 +61,15 @@ def reference_encode(game: Gungi, position: GungiPosition) -> np.ndarray:
         column, row = game.geometry.column_and_row(seen_at)
         for tier, piece in enumerate(tower):
             owner = 0 if piece.owner is mover else 1
-            plane = (owner * len(PLANE_KINDS) + PLANE_KINDS.index(piece.kind)) * PLANE_TIERS + tier
+            kinds = config.kinds
+            plane = (owner * len(kinds) + kinds.index(piece.kind)) * PLANE_TIERS + tier
             tensor[plane, row, column] = 1.0
+    plane = 2 * len(config.kinds) * PLANE_TIERS
+    hands = engine_position.hands[::-1] if rotated else engine_position.hands
+    for hand in hands:
+        for kind in dict.fromkeys(config.hand):
+            tensor[plane] = hand.count(kind) / config.hand.count(kind)
+            plane += 1
     tensor[-2] = reference_earlier_occurrences(engine_position) / (config.repetition_limit - 1)
     tensor[-1] = position.ply / config.move_limit
     return tensor
@@ -155,9 +163,9 @@ def rotated_twice(position: GungiPosition) -> GungiPosition:
 
 
 @pytest.mark.parametrize("seed", range(6))
-@pytest.mark.parametrize("variant", VARIANTS)
+@pytest.mark.parametrize("variant", WITH_HANDS)
 def test_random_games_match_the_reference(variant: str, seed: int) -> None:
-    game = Gungi(VARIANTS[variant])
+    game = Gungi(WITH_HANDS[variant])
     reached = random_walk(game, seed)
     for position in reached:
         assert_same_as_reference(game, position)
@@ -165,11 +173,11 @@ def test_random_games_match_the_reference(variant: str, seed: int) -> None:
 
 
 @pytest.mark.parametrize("seed", range(3))
-@pytest.mark.parametrize("variant", VARIANTS)
+@pytest.mark.parametrize("variant", WITH_HANDS)
 def test_long_games_near_repetition_and_the_move_limit_match_the_reference(
     variant: str, seed: int
 ) -> None:
-    game = Gungi(VARIANTS[variant])
+    game = Gungi(WITH_HANDS[variant])
     reached = long_walk(game, seed)
     for position in reached:
         assert_same_as_reference(game, position)

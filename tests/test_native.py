@@ -26,7 +26,8 @@ from ai.training import TrainingConfig
 from ai.workers import SelfPlayWorkers
 from engine.pieces import PieceType
 from games.base import Outcome, Player
-from games.mini_gungi import MINI_GUNGI, Gungi, GungiPosition, Placement
+from games.middle_gungi import MIDDLE_GUNGI
+from games.mini_gungi import MINI_GUNGI, Gungi, GungiMove, GungiPosition, Placement
 from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import TicTacToe
 from native import self_play as native
@@ -123,7 +124,9 @@ def assert_same_rules(game: Gungi, rules, position: GungiPosition) -> None:
         assert isinstance(outcome, Outcome)
         assert outcome.winner is player
     legal = game.legal_moves(position)
-    assert moves == [(move.source, move.target, move.stack) for move in legal]
+    assert moves == [
+        (move.source, move.target, move.stack) for move in legal if isinstance(move, GungiMove)
+    ]
     assert rules.encode(path) == game.encode(position).tobytes()
     board = path[-1][0]
     for move, played in zip(legal, moves, strict=True):
@@ -476,6 +479,17 @@ def test_only_the_gumbel_search_of_gungi_is_played_in_rust() -> None:
         native.check_playable(TicTacToe(), SelfPlayConfig(4, gumbel=GUMBEL))
     with pytest.raises(ValueError, match="Gumbel"):
         native.check_playable(Gungi(NANO_GUNGI), NANO_GUNGI_SELF_PLAY)
+
+
+def test_a_variant_with_hands_is_not_played_in_rust_yet() -> None:
+    game = Gungi(MIDDLE_GUNGI)
+    with pytest.raises(ValueError, match="손패"):
+        native.check_playable(game, SelfPlayConfig(4, gumbel=GUMBEL))
+    with pytest.raises(ValueError, match="손패"):
+        rust_rules(game)
+    # 손패를 빼도 Rust 가 모르는 말이 남는다.
+    with pytest.raises(ValueError, match="말만"):
+        rust_rules(Gungi(replace(MIDDLE_GUNGI, hand=())))
 
 
 def test_the_python_engine_is_the_default() -> None:

@@ -14,14 +14,23 @@ from functools import partial
 import pygame
 
 from games.base import Player
-from games.mini_gungi import EndReason, Gungi, GungiMove, GungiPosition, TowerView
+from games.mini_gungi import (
+    AnyGungiMove,
+    EndReason,
+    Gungi,
+    GungiDrop,
+    GungiPosition,
+    PieceType,
+    TowerView,
+    is_stack,
+)
 from ui.session import Opponent, PlaySession
 
 # (게임, 시드) 를 받아 새 대국의 상대를 만든다.
 OpponentFactory = Callable[[Gungi, int], Opponent]
 # 국면의 AI 추천수와 형세를 탐색을 늘려 가며 단계마다 낸다: ((수, 확률)들, 루트 Q). 확률이 큰
 # 수부터이고 루트 Q 는 둘 차례인 쪽 시점의 기대 결과(-1 과 1 사이)다.
-Advisor = Callable[[GungiPosition], Iterator[tuple[Sequence[tuple[GungiMove, float]], float]]]
+Advisor = Callable[[GungiPosition], Iterator[tuple[Sequence[tuple[AnyGungiMove, float]], float]]]
 # 보여 주는 추천수의 수와, 1위가 아니면 보여 주는 최소 확률. 거의 안 본 수는 빼야 읽힌다.
 ADVICE_MOVES = 3
 ADVICE_MIN_SHARE = 0.01
@@ -40,6 +49,11 @@ PANEL_LEFT = 590
 # 2026-12-02). 기보는 `PlaySession.log` 에 남는다.
 ADVICE_TOP = 270
 ADVICE_LINE = 24
+# 패널의 손패. 판에서처럼 ▽ 가 위다. 이름 줄 아래에 남은 말을 하나씩 늘어놓는다.
+HAND_TOPS = {Player.SECOND: 410, Player.FIRST: 510}
+HAND_TITLE = 28
+HAND_SLOT = (64, 42)
+HAND_GAP = 12
 # 판 아래의 형세 막대.
 STANDING_TOP = 590
 STANDING_WIDTH = 420
@@ -113,7 +127,7 @@ class _Evaluation:
 
     session: PlaySession
     position: GungiPosition
-    ranked: tuple[tuple[GungiMove, float], ...]
+    ranked: tuple[tuple[AnyGungiMove, float], ...]
     value: float
 
 
@@ -125,6 +139,16 @@ class _Asking:
     position: GungiPosition
     future: Future[None]
     stop: threading.Event
+
+
+@dataclass(frozen=True)
+class HandSlot:
+    """화면에 있는 손패의 말 하나."""
+
+    owner: Player
+    kind: PieceType
+    symbol: str
+    rect: pygame.Rect
 
 
 @dataclass(frozen=True)
@@ -249,13 +273,18 @@ class App:
         self.mouse_up(point)
 
     def mouse_down(self, point: tuple[int, int]) -> None:
-        """버튼이면 누른 채로 두고(뗄 때 동작한다), 판이면 바로 칸을 누른다."""
+        """버튼이면 누른 채로 두고(뗄 때 동작한다), 손패나 판이면 바로 누른다."""
         for button in self.buttons():
             if button.rect.collidepoint(point):
                 self._pressed = (button.label, tuple(button.rect))
                 return
-        if self.session is not None:
-            self.session.click(self._square_at(self.session, point))
+        if self.session is None:
+            return
+        for slot in self.hand_slots():
+            if slot.rect.collidepoint(point):
+                self.session.click_hand(slot.owner, slot.kind)
+                return
+        self.session.click(self._square_at(self.session, point))
 
     def mouse_up(self, point: tuple[int, int]) -> None:
         """누른 버튼 위에서 떼면 그 버튼이 동작한다. 밖에서 떼면 취소다."""
@@ -282,22 +311,13 @@ class App:
         self._hovered = None if session is None else self._square_at(session, point)
 
     @property
-    def preview_move(self) -> GungiMove | None:
-        """고른 내 말을 마우스가 올라간 갈 칸으로 옮기는 수. 잡기와 쌓기가 둘 다 되면 잡기다."""
+    def preview_move(self) -> AnyGungiMove | None:
+        """고른 내 말이나 손패를 마우스가 올라간 칸에 두는 수. 잡기와 쌓기가 둘 다 되면 잡기다."""
         session = self.session
-        if (
-            session is None
-            or session.selected is None
-            or session.choosing is not None
-            or self._hovered not in session.targets
-        ):
+        if session is None or session.choosing is not None:
             return None
-        moves = [
-            move
-            for move in session.game.legal_moves(session.position)
-            if move.source == session.selected and move.target == self._hovered
-        ]
-        return min(moves, key=lambda move: move.stack)
+        moves = [move for move in session.selected_moves if move.target == self._hovered]
+        return min(moves, key=is_stack, default=None)
 
     @property
     def preview(self) -> GungiPosition | None:
@@ -423,7 +443,7 @@ class App:
         return (value + 1) / 2
 
     @property
-    def advice(self) -> tuple[tuple[GungiMove, float], ...]:
+    def advice(self) -> tuple[tuple[AnyGungiMove, float], ...]:
         """지금 국면의 AI 추천수. 켜 두었고 사람 차례일 때만 보이며, 탐색이 단계를 마칠 때마다
         다듬어진다. 첫 단계가 아직 오지 않았으면 비어 있다."""
         session = self.session
@@ -594,6 +614,28 @@ class App:
             size,
         )
 
+    def hand_slots(self) -> list[HandSlot]:
+        """지금 화면에 있는 손패의 말. 그리기와 클릭이 같은 목록을 본다."""
+        session = self.session
+        if session is None:
+            return []
+        slots: list[HandSlot] = []
+        for player, top in HAND_TOPS.items():
+            hand = session.game.hand(session.position, player)
+            for index, (kind, symbol) in enumerate(hand):
+                left = PANEL_LEFT + index * (HAND_SLOT[0] + HAND_GAP)
+                rect = pygame.Rect((left, top + HAND_TITLE), HAND_SLOT)
+                slots.append(HandSlot(player, kind, symbol, rect))
+        return slots
+
+    def _origin(self, move: AnyGungiMove) -> pygame.Rect:
+        """수가 떠나는 자리. 놓기는 둘 차례인 쪽의 손패다."""
+        if not isinstance(move, GungiDrop):
+            return self.square_rect(move.source)
+        assert self.session is not None
+        mover = self.session.position.player
+        return next(s.rect for s in self.hand_slots() if (s.owner, s.kind) == (mover, move.kind))
+
     def _square_at(self, session: PlaySession, point: tuple[int, int]) -> int | None:
         squares = range(session.game.geometry.square_count)
         return next((s for s in squares if self.square_rect(s).collidepoint(point)), None)
@@ -620,6 +662,7 @@ class App:
         if self.session is None:
             self._draw_setup(surface)
         else:
+            self._draw_hands(surface, self.session)
             self._draw_board(surface, self.session)
             self._draw_standing(surface, self.session)
             self._draw_panel(surface, self.session)
@@ -697,6 +740,21 @@ class App:
             y = self.square_rect(geometry.square(0, row)).centery
             self._write(surface, name, 20, TEXT, center=(BOARD_LEFT - 22, y))
 
+    def _draw_hands(self, surface: pygame.Surface, session: PlaySession) -> None:
+        """양쪽 손패: 남은 말을 하나씩, 칸 바탕과 개수 글자 없이(소유자 요청, 2026-12-03). 고른
+        말은 노란 테두리를 두른다. 같은 종류가 여럿이면 어느 것을 골라도 같아 첫 번째에 두른다."""
+        if not session.game.config.hand:
+            return
+        for player, top in HAND_TOPS.items():
+            title = f"{PLAYER_NAMES[player]} 손패"
+            self._write(surface, title, 18, TEXT, topleft=(PANEL_LEFT, top))
+        marked = session.selected_hand
+        for slot in self.hand_slots():
+            if slot.owner is session.position.player and slot.kind is marked:
+                pygame.draw.rect(surface, SELECTED, slot.rect, border_radius=10)
+                marked = None
+            self._draw_plate(surface, slot.owner, slot.symbol, slot.rect.inflate(-6, -6))
+
     def standing_ends(self) -> tuple[str, str]:
         """형세 막대의 (왼쪽, 오른쪽) 이름. 왼쪽이 사람(사람끼리면 선수) 쪽이다."""
         if self.session is not None and self.session.human is None:
@@ -733,9 +791,7 @@ class App:
         for rank in reversed(range(len(advice))):
             move, _ = advice[rank]
             color = (*ADVICE_COLORS[rank], ADVICE_ARROW_ALPHA[rank])
-            self._draw_arrow(
-                layer, self.square_rect(move.source), self.square_rect(move.target), color
-            )
+            self._draw_arrow(layer, self._origin(move), self.square_rect(move.target), color)
         surface.blit(layer, (0, 0))
         badged: set[int] = set()
         for rank, (move, share) in enumerate(advice):
@@ -777,16 +833,17 @@ class App:
 
     def _draw_preview(self, surface: pygame.Surface, session: PlaySession) -> None:
         """마우스 미리보기: 도착 칸을 비우고 수를 둔 뒤의 탑을 반투명하게 그린다. 출발 칸은
-        비우고 떠나는 말을 흐리게 남긴다."""
+        비우고 떠나는 말을 흐리게 남긴다. 놓기는 출발 칸이 없다."""
         move = self.preview_move
         after = self.preview
         if move is None or after is None:
             return
         game = session.game
-        drawn = (
-            (move.source, SELECTED, game.tower(session.position, move.source), LEAVING_ALPHA),
-            (move.target, CELL, game.tower(after, move.target), PREVIEW_ALPHA),
-        )
+        drawn: list[tuple[int, tuple[int, int, int], TowerView, int]] = []
+        if not isinstance(move, GungiDrop):
+            leaving = game.tower(session.position, move.source)
+            drawn.append((move.source, SELECTED, leaving, LEAVING_ALPHA))
+        drawn.append((move.target, CELL, game.tower(after, move.target), PREVIEW_ALPHA))
         for square, color, tower, alpha in drawn:
             rect = self.square_rect(square)
             pygame.draw.rect(surface, color, rect)
@@ -814,11 +871,17 @@ class App:
             plate.height = int(inner.h * share)
             if index == 1:
                 plate.bottom = inner.bottom
-            fill, ink = PIECE_COLORS[owner]
-            pygame.draw.rect(surface, fill, plate, border_radius=8)
-            pygame.draw.rect(surface, CELL_BORDER, plate, 2, border_radius=8)
-            size = max(14, plate.height * 3 // 5)
-            self._write(surface, owner.value + symbol, size, ink, center=plate.center)
+            self._draw_plate(surface, owner, symbol, plate)
+
+    def _draw_plate(
+        self, surface: pygame.Surface, owner: Player, symbol: str, plate: pygame.Rect
+    ) -> None:
+        """말 하나."""
+        fill, ink = PIECE_COLORS[owner]
+        pygame.draw.rect(surface, fill, plate, border_radius=8)
+        pygame.draw.rect(surface, CELL_BORDER, plate, 2, border_radius=8)
+        size = max(14, plate.height * 3 // 5)
+        self._write(surface, owner.value + symbol, size, ink, center=plate.center)
 
     def _draw_panel(self, surface: pygame.Surface, session: PlaySession) -> None:
         def line(text: str, top: int, size: int = 22) -> None:
@@ -875,10 +938,10 @@ class App:
         surface.blit(image, image.get_rect(**anchor))
 
 
-def advice_badge(rank: int, move: GungiMove, share: float) -> str:
+def advice_badge(rank: int, move: AnyGungiMove, share: float) -> str:
     """추천수 배지의 글: 순위와 확률. 쌓는 수는 잡는 수와 도착 칸이 같아 보여 "쌓기" 를 붙인다."""
     badge = f"{RANK_MARKS[rank]} {share:.0%}"
-    return f"{badge} 쌓기" if move.stack else badge
+    return f"{badge} 쌓기" if is_stack(move) else badge
 
 
 def _evaluate(

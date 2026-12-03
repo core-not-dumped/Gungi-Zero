@@ -27,8 +27,8 @@ from ai.self_play import (
 )
 from engine.rules import EndReason
 from games.base import Game, MoveT, Outcome, Player, PositionT
-from games.mini_gungi import Gungi, GungiMove, GungiPosition
-from native.rules import path_nodes, rust_module, rust_rules
+from games.mini_gungi import AnyGungiMove, Gungi, GungiPosition
+from native.rules import check_supported, path_nodes, rust_module, rust_rules
 
 # numpy 의 Gumbel 노이즈를 한 번에 뽑는 개수. 나눠 뽑아도 같은 값이 이어진다.
 NOISE_CHUNK = 256
@@ -63,11 +63,13 @@ class PlayedGame:
 
 
 def check_playable(game: Game[Any, Any], config: SelfPlayConfig) -> None:
-    """Rust 로 둘 수 없는 게임이나 탐색 방식이면 `ValueError`, 모듈이 없으면 `RustModuleMissing`."""
+    """Rust 로 둘 수 없는 게임(손패가 있는 변형 포함)이나 탐색 방식이면 `ValueError`, 모듈이 없으면
+    `RustModuleMissing`."""
     if not isinstance(game, Gungi):
         raise ValueError(f"Rust 자가 대국은 군의만 둔다: {type(game).__name__}")
     if config.gumbel is None:
         raise ValueError("Rust 자가 대국은 Gumbel 만 둔다")
+    check_supported(game)
     rust_module()
 
 
@@ -183,7 +185,7 @@ def _played_game(game: Gungi, start: GungiPosition, finished: tuple[Any, ...]) -
 
 def _episode(
     game: Gungi, played: PlayedGame, extras: SampleExtras
-) -> SelfPlayResult[GungiPosition, GungiMove]:
+) -> SelfPlayResult[GungiPosition, AnyGungiMove]:
     moves = tuple(game.move_from_action_index(index) for index in played.actions)
     # 최종 국면은 경로까지 있어야 해서 수를 다시 둔다. Rust 가 고른 합법수라 다시 확인하지 않는다.
     positions = [played.start]

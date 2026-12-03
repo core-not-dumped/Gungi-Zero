@@ -34,7 +34,7 @@
 모두 `ValueError` 다.
 
 - 행동 공간 밖의 인덱스(음수 포함) — 인덱스를 받는 모든 연산.
-- 판 밖의 칸을 가리키는 `Move` — `action_index`.
+- 판 밖의 칸이나 게임에 없는 말을 가리키는 `Move` — `action_index`.
 - `canonical` 이 돌려준 국면 — `to_canonical_action_index`·`from_canonical_action_index`.
   선수 차례의 국면에서 얻은 것도 마찬가지다.
 - 합법수가 아닌 수 — `apply_move`.
@@ -200,7 +200,7 @@ class Game(Protocol[PositionT, MoveT]):
         ...
 
     def board_key(self, position: PositionT) -> Hashable:
-        """판 + 차례만으로 만드는 키.
+        """판 + 차례, 그리고 손패가 있는 게임에서는 양쪽 손패로 만드는 키.
 
         반복 횟수는 반드시 이 키로 센다 — `Position` 동등성은 경로를 포함한다.
         """
@@ -235,7 +235,7 @@ class BoardOutcomeGame(Game[PositionT, MoveT], Protocol[PositionT, MoveT]):
     """
 
     def board_outcome(self, position: PositionT) -> Outcome | None:
-        """판 + 차례만으로 정해지는 종료의 결과, 그렇게 끝나지 않았으면 `None`.
+        """`board_key`(판 + 차례 + 손패)만으로 정해지는 종료의 결과, 그렇게 끝나지 않았으면 `None`.
 
         반복·수 제한처럼 경로나 `ply` 가 정하는 종료는 보지 않는다. 그래서 `board_key` 가
         같은 국면은 같은 답을 낸다. `None` 이 아니면 `outcome` 과 같고, `None` 인데

@@ -1,6 +1,6 @@
 """나노 군의 시험 판의 조건. 실제 풀이로 뽑는 것은 from_scratch 테스트가 본다."""
 
-from games.mini_gungi import Gungi
+from games.mini_gungi import Gungi, is_stack
 from games.nano_gungi import NANO_GUNGI
 from scripts.shared.trials import involves_stacking
 
@@ -27,7 +27,7 @@ WITH_A_TOWER = """
 
 
 def test_a_board_with_a_tower_involves_stacking() -> None:
-    assert not any(move.stack for move in GAME.legal_moves(GAME.parse(WITH_A_TOWER)))
+    assert not any(is_stack(move) for move in GAME.legal_moves(GAME.parse(WITH_A_TOWER)))
     assert involves_stacking(GAME, GAME.parse(WITH_A_TOWER))
 
 

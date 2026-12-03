@@ -8,7 +8,7 @@ from typing import Any
 from engine.movement import MOVEMENT
 from engine.pieces import Piece, PieceType, Side
 from engine.position import Position, Tower
-from games.mini_gungi import PLANE_KINDS, PLANE_TIERS, Gungi
+from games.mini_gungi import BASIC_KINDS, PLANE_TIERS, Gungi
 
 BUILD_COMMAND = "uv run python -m scripts.build_rust"
 
@@ -34,12 +34,19 @@ def rust_module() -> ModuleType:
     return gungi_rust
 
 
+def check_supported(game: Gungi) -> None:
+    """Rust 가 아직 모르는 규칙(손패, 나노·미니에 없는 말)을 쓰는 변형이면 `ValueError`."""
+    if game.config.hand:
+        raise ValueError("Rust 는 손패 놓기를 아직 모른다 (.scratch/middle-gungi/issues/03)")
+    # 말 번호(`_PIECE_CODES`)가 변형과 상관없이 나노·미니의 목록으로 고정돼 있다.
+    if game.config.kinds != BASIC_KINDS:
+        raise ValueError(f"Rust 는 나노와 미니의 말만 안다: {game.config.kinds}")
+
+
 def rust_rules(game: Gungi) -> Any:
     """`game` 의 규칙을 아는 Rust 객체."""
+    check_supported(game)
     config = game.config
-    unknown = set(MOVEMENT) - set(PLANE_KINDS)
-    if unknown:
-        raise ValueError(f"텐서 평면이 없는 말이다: {unknown}")
     return rust_module().Rules(
         width=config.width,
         height=config.height,
@@ -48,9 +55,9 @@ def rust_rules(game: Gungi) -> Any:
         repetition_limit=config.repetition_limit,
         movement=[
             [(ray.column_step, ray.row_step, ray.reach) for ray in MOVEMENT[kind]]
-            for kind in PLANE_KINDS
+            for kind in BASIC_KINDS
         ],
-        marshal=PLANE_KINDS.index(PieceType.MARSHAL),
+        marshal=BASIC_KINDS.index(PieceType.MARSHAL),
         plane_tiers=PLANE_TIERS,
     )
 
@@ -58,7 +65,7 @@ def rust_rules(game: Gungi) -> Any:
 # 말 → Rust 의 말 번호. 0 은 빈 단이다 (`rust/src/rules.rs`).
 _PIECE_CODES = {
     Piece(kind, side): kind_number * len(SIDES) + side_number + 1
-    for kind_number, kind in enumerate(PLANE_KINDS)
+    for kind_number, kind in enumerate(BASIC_KINDS)
     for side_number, side in enumerate(SIDES)
 }
 

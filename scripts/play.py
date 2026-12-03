@@ -17,13 +17,18 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from ai.random_play import RandomAI
+from games.middle_gungi import MIDDLE_GUNGI
 from games.mini_gungi import MINI_GUNGI, Gungi
 from games.nano_gungi import NANO_GUNGI
 from ui.app import Advisor, App, OpponentFactory, Puzzle, PuzzleBook, run
 from ui.session import Opponent
 
 # 첫 번째가 기본이다.
-VARIANTS = (("나노 3x4", Gungi(NANO_GUNGI)), ("미니 5x5", Gungi(MINI_GUNGI)))
+VARIANTS = (
+    ("나노 3x4", Gungi(NANO_GUNGI)),
+    ("미니 5x5", Gungi(MINI_GUNGI)),
+    ("미들 7x7", Gungi(MIDDLE_GUNGI)),
+)
 
 
 # 난이도 단계를 읽는 게임. 나머지 판에는 학습한 상대가 없다.

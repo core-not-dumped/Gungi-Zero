@@ -32,7 +32,7 @@ def reachable_positions(game: Game[PositionT, MoveT]) -> Iterator[PositionT]:
 
 @dataclass(frozen=True)
 class StateCount:
-    """상태는 `board_key`(판 + 차례)다. `ply` 와 경로는 세지 않는다."""
+    """상태는 `board_key`(판 + 차례, 손패가 있으면 손패까지)다. `ply` 와 경로는 세지 않는다."""
 
     states: int
     # 그중 판만으로 끝난 상태 (`board_outcome`).

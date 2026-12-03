@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from ai.random_play import play_random_episode
 from games.base import Outcome
-from games.mini_gungi import MINI_GUNGI, Gungi
+from games.mini_gungi import MINI_GUNGI, Gungi, is_stack
 from games.nano_gungi import NANO_GUNGI
 
 
@@ -76,7 +76,7 @@ def test_random_episodes_end_and_use_every_tower_mechanic() -> None:
             }
             if "/" in cells[source]:
                 seen.add("2단의 말이 움직인다")
-            if move.stack:
+            if is_stack(move):
                 friendly = cells[target].startswith(position.player.value)
                 seen.add("아군 위에 쌓기" if friendly else "적 위에 쌓기")
             if game.render_log_move(position, move).endswith("x") and "/" in cells[target]:

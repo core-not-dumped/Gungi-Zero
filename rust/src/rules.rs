@@ -102,7 +102,7 @@ pub struct Variant {
     pub max_tier: usize,
     pub move_limit: u32,
     pub repetition_limit: u32,
-    /// 말 종류마다의 길. 종류의 번호는 텐서 평면의 순서(`PLANE_KINDS`)다.
+    /// 말 종류마다의 길. 종류의 번호는 텐서 평면의 순서(`BASIC_KINDS`)다.
     pub movement: Vec<Vec<Ray>>,
     pub marshal: usize,
     /// 텐서 평면이 나누는 단의 수.

@@ -8,7 +8,7 @@ from typing import Any
 
 from eval.solver import Solution, Value, Verdict
 from eval.trial_positions import Stratum, Trial, select_trials
-from games.mini_gungi import Gungi, GungiPosition
+from games.mini_gungi import Gungi, GungiPosition, is_stack
 
 TRIAL_SEED = 0
 
@@ -18,7 +18,7 @@ def involves_stacking(game: Gungi, position: GungiPosition) -> bool:
     squares = range(game.geometry.square_count)
     if any(len(game.tower(position, square)) > 1 for square in squares):
         return True
-    return any(move.stack for move in game.legal_moves(position))
+    return any(is_stack(move) for move in game.legal_moves(position))
 
 
 def _draw_with_a_losing_move(

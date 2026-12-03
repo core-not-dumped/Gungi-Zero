@@ -19,6 +19,7 @@ from hypothesis import strategies as st
 
 from ai.random_play import play_random_episode
 from games.base import Game, Outcome, Player
+from games.middle_gungi import MIDDLE_GUNGI
 from games.mini_gungi import MARSHAL_ONLY, MINI_GUNGI, SINGLE_TIER, Gungi
 from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import TicTacToe
@@ -30,6 +31,7 @@ GAMES: list[Any] = [
     pytest.param(Gungi(SINGLE_TIER), id="gungi-single-tier"),
     pytest.param(Gungi(MINI_GUNGI), id="gungi-mini"),
     pytest.param(Gungi(NANO_GUNGI), id="gungi-nano"),
+    pytest.param(Gungi(MIDDLE_GUNGI), id="gungi-middle"),
 ]
 
 # 합법수 목록에서 몇 번째를 고를지의 나열. 게임마다 분기 수가 달라 나머지로 접는다.
@@ -58,7 +60,7 @@ def test_the_legal_action_mask_says_exactly_what_apply_move_accepts(
 
     합법수 목록으로 기대값을 만들면 마스크를 만든 식을 그대로 다시 적는 셈이어서 틀릴 수가
     없다. 그래서 행동 공간을 전부 쓸어 `apply_move` 가 받아들이는지로 판정한다. 쓸기는
-    마지막 국면에만 한다 — 1250 칸짜리 군의에서는 국면마다 쓸면 너무 느리다.
+    마지막 국면에만 한다 — 1250 칸짜리 미니 군의에서도 국면마다 쓸면 너무 느리다.
     """
     reached = walk(game, picks)
     for position in reached:
@@ -340,7 +342,7 @@ def test_positions_are_immutable_and_hashable(game: Game[Any, Any], picks: list[
 
 
 @pytest.mark.parametrize("game", GAMES)
-@settings(max_examples=20)
+@settings(max_examples=20, deadline=None)  # 엔진이 기억한 판까지 pickle 해 앞선 테스트에 달렸다.
 @given(picks=PICKS)
 def test_the_game_and_its_positions_survive_pickling(
     game: Game[Any, Any], picks: list[int]

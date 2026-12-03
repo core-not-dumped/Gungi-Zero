@@ -2,18 +2,21 @@
 
 uv run python -m scripts.fixture_review
 
-문서의 판·합법수·결과는 `tests.gungi_fixtures` 의 값 그대로다. 엔진을 부르지 않는다 —
-엔진과 맞는지는 테스트가 본다.
+문서의 판·합법수·결과는 `tests.gungi_fixtures`(미니)와 `tests.middle_fixtures`(미들)의 값
+그대로다. 엔진을 부르지 않는다 — 엔진과 맞는지는 테스트가 본다.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from games.base import Outcome
-from tests.gungi_fixtures import SECTIONS, Fixture, Then
+from tests import gungi_fixtures, middle_fixtures
+from tests.gungi_fixtures import Fixture, Section, Then
 
-DOCUMENT = Path(__file__).resolve().parent.parent / "docs" / "fixture-review.md"
+DOCS = Path(__file__).resolve().parent.parent / "docs"
 
 OUTCOMES = {
     Outcome.FIRST_WINS: "▲ 승",
@@ -64,9 +67,59 @@ fixture 이름과 함께 적는다.
 """
 
 
-def render_document() -> str:
-    parts = [INTRODUCTION, _contents()]
-    for number, section in enumerate(SECTIONS, start=1):
+MIDDLE_INTRODUCTION = """\
+# 미들 군의 규칙 검토
+
+<!-- 생성 파일이다. 직접 고치지 말고 tests/middle_fixtures.py 를 고친 뒤
+     `uv run python -m scripts.fixture_review` 를 실행한다. -->
+
+7x7 미들 군의에서 새로 생긴 규칙(새 말 다섯, 손패 놓기)만 모았다. 막힘·쌓기·단수 제약·탑 잡기처럼
+미니와 같은 규칙은 `docs/fixture-review.md` 에 있다. 룰 엔진과 기대 정답을 같은 에이전트가 썼으므로
+사람이 **규칙 해석이 맞는지** 확인한다. 아래의 모든 판·합법수·결과는 테스트가 엔진에 대어 확인하는
+값이다.
+
+## 읽는 법
+
+- ▲ 선수(아래, 1 행 쪽), ▽ 후수(위). ▽ 의 "앞" 은 1 행 쪽이다.
+- `b1-c3` 은 이동 또는 잡기, `b1-c3^` 은 쌓기, `小*c3` 은 손패의 小 를 c3 에 놓기다.
+- 탑은 `상단/하단` 이다. `▲兵/▽大` 는 2단에 ▲兵, 그 아래 1단에 ▽大.
+- `손패: ▲小馬 ▽-` 는 ▲ 에게 小 와 馬 이 남았고 ▽ 에게는 없다는 뜻이다.
+- 합법수는 차례인 쪽의 **전부**다. 적혀 있지 않은 수는 둘 수 없다는 뜻이다.
+- fixture 의 판은 규칙 하나를 보려고 직접 놓은 것이라 실제 대국의 말 개수와 다를 수 있다.
+
+## 검토할 때 볼 것
+
+fixture 마다 **빠진 수**와 **있으면 안 되는 수**를 찾는다. 지적은 이 파일이 아니라
+`.scratch/middle-gungi/issues/01-rules-and-two-player-screen.md` 의 `## Comments` 에 fixture 이름과
+함께 적는다.
+
+## 검토 질문
+
+1. **놓아 쌓기.** 손패를 내 말 위에 바로 놓아도 되는지 (`drop-onto-my-piece`). 공식 Q&A 에는 상급
+   규칙으로만 나온다. 지금은 허용한다.
+2. **맨 앞줄.** 帥 만 앞으로 나가도 그 줄까지 놓을 수 있다 (`marshal-alone-in-front`). 적 말을 깔고
+   선 내 말의 줄도 센다 (`tower-on-an-enemy-counts`). 이 해석이 맞는지.
+"""
+
+
+@dataclass(frozen=True)
+class Document:
+    """검토 문서 하나."""
+
+    path: Path
+    introduction: str
+    sections: Sequence[Section]
+
+
+DOCUMENTS = (
+    Document(DOCS / "fixture-review.md", INTRODUCTION, gungi_fixtures.SECTIONS),
+    Document(DOCS / "middle-fixture-review.md", MIDDLE_INTRODUCTION, middle_fixtures.SECTIONS),
+)
+
+
+def render_document(document: Document) -> str:
+    parts = [document.introduction, _contents(document.sections)]
+    for number, section in enumerate(document.sections, start=1):
         parts.append(
             f"## {number}. {section.title}\n\n"
             f"**규칙**: {section.rule}\n\n"
@@ -79,9 +132,9 @@ def render_document() -> str:
     return "\n".join(parts)
 
 
-def _contents() -> str:
+def _contents(sections: Sequence[Section]) -> str:
     lines = ["## 규칙 목록", "", "| # | 규칙 | fixture |", "|---|---|---|"]
-    for number, section in enumerate(SECTIONS, start=1):
+    for number, section in enumerate(sections, start=1):
         names = ", ".join(f"`{fixture.name}`" for fixture in section.fixtures)
         lines.append(f"| {number} | {section.title} | {names} |")
     return "\n".join(lines) + "\n"
@@ -120,7 +173,7 @@ def _board(board: str) -> str:
 
 
 def _expectation(board: str, legal: str | None, outcome: Outcome | None) -> str:
-    """판 아래에 붙는 결과와 합법수. 합법수는 움직이는 말별로 묶는다."""
+    """판 아래에 붙는 결과와 합법수. 합법수는 움직이는 말별로, 놓기는 손패의 종류별로 묶는다."""
     if outcome is not None:
         return f"결과: **{OUTCOMES[outcome]}**. 합법수 없음.\n"
     if legal is None:
@@ -129,17 +182,21 @@ def _expectation(board: str, legal: str | None, outcome: Outcome | None) -> str:
     tops = _top_pieces(board)
     by_source: dict[str, list[str]] = {}
     for move in legal.split():
-        by_source.setdefault(move.split("-")[0], []).append(move)
+        source = move.split("-")[0] if "-" in move else f"손패 {move[0]}"
+        by_source.setdefault(source, []).append(move)
     lines = [f"합법수 {len(legal.split())} 개:", ""]
     for source, moves in by_source.items():
         listed = " ".join(f"`{move}`" for move in moves)
-        lines.append(f"- {source} {tops[source]}: {listed}")
+        # 놓기는 묶음 이름에 말이 이미 있다.
+        mover = f"{source} {tops[source]}" if source in tops else source
+        lines.append(f"- {mover}: {listed}")
     return "\n".join(lines) + "\n"
 
 
 def _top_pieces(board: str) -> dict[str, str]:
     """텍스트 판 표기에서 읽은 `칸 → 맨 위 말`."""
-    header, *rows, _turn = board.splitlines()
+    # 맨 아래는 차례 줄이고, 손패가 있는 변형이면 그 위에 손패 줄이 있다.
+    header, *rows = [line for line in board.splitlines() if ":" not in line]
     columns = header.split()
     tops: dict[str, str] = {}
     for line in rows:
@@ -150,8 +207,9 @@ def _top_pieces(board: str) -> dict[str, str]:
 
 
 def main() -> int:
-    DOCUMENT.write_text(render_document(), encoding="utf-8", newline="\n")
-    print(DOCUMENT)
+    for document in DOCUMENTS:
+        document.path.write_text(render_document(document), encoding="utf-8", newline="\n")
+        print(document.path)
     return 0
 
 

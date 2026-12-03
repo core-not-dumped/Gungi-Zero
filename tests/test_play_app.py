@@ -5,6 +5,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import Executor, Future
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,8 @@ import torch
 
 from ai.resnet import ResNet
 from games.base import Player
-from games.mini_gungi import Gungi
+from games.middle_gungi import MIDDLE_GUNGI
+from games.mini_gungi import Gungi, GungiDrop, GungiMove, PieceType
 from scripts.play import OPPONENT_NAME, VARIANTS, random_opponent
 from ui.app import (
     FONT_NAMES,
@@ -51,7 +53,7 @@ def labels(app: App) -> list[str]:
 
 def click_square(app: App, name: str) -> None:
     assert app.session is not None
-    square = app.session.game.parse_move(f"{name}-{name}").source
+    square = app.session.game.geometry.square_named(name)
     app.click(app.square_rect(square).center)
 
 
@@ -86,8 +88,7 @@ def test_the_nano_board_starts_from_the_play_setup() -> None:
     game, position = app.session.game, app.session.position
     assert game.tensor_shape[1:] == (4, 3)
     placed = {
-        name: game.tower(position, game.parse_move(f"{name}-{name}").source)
-        for name in ("b1", "c1", "c2")
+        name: game.tower(position, game.geometry.square_named(name)) for name in ("b1", "c1", "c2")
     }
     assert [tower[0][1] for tower in placed.values()] == ["帥", "兵", "大"]
     assert {tower[0][0] for tower in placed.values()} == {Player.FIRST}
@@ -414,6 +415,7 @@ def test_ai_advice_is_shown_on_the_persons_turn_until_a_move_is_played() -> None
     draw(app)
 
     move = app.advice[0][0]
+    assert isinstance(move, GungiMove)
     app.click(app.square_rect(move.source).center)
     app.click(app.square_rect(move.target).center)
     if app.session.choosing is not None:
@@ -804,7 +806,7 @@ def test_a_new_position_stops_refining_the_old_one() -> None:
 
 def hover_square(app: App, name: str) -> None:
     assert app.session is not None
-    square = app.session.game.parse_move(f"{name}-{name}").source
+    square = app.session.game.geometry.square_named(name)
     app.hover(app.square_rect(square).center)
 
 
@@ -867,3 +869,152 @@ def test_there_is_no_preview_on_the_opponents_turn() -> None:
     assert app.session is not None and app.session.opponent_to_move
     hover_square(app, "a2")
     assert app.preview is None
+
+
+# 손패 놓기 (미들 군의).
+
+MIDDLE_NAME = "미들 7x7"
+
+
+def middle_app() -> App:
+    app = new_app()
+    press(app, MIDDLE_NAME)
+    press(app, "사람")
+    press(app, "대국 시작")
+    return app
+
+
+def click_hand(app: App, player: Player, symbol: str) -> None:
+    [slot] = [s for s in app.hand_slots() if (s.owner, s.symbol) == (player, symbol)]
+    app.click(slot.rect.center)
+
+
+def shown_hand(app: App, player: Player) -> str:
+    return "".join(s.symbol for s in app.hand_slots() if s.owner is player)
+
+
+def test_the_middle_variant_can_be_chosen() -> None:
+    app = middle_app()
+    assert app.session is not None
+    assert app.session.game.tensor_shape[1:] == (7, 7)
+
+
+def test_both_hands_are_always_shown_piece_by_piece() -> None:
+    app = middle_app()
+    assert shown_hand(app, Player.FIRST) == shown_hand(app, Player.SECOND) == "小槍馬"
+    click_hand(app, Player.FIRST, "馬")
+    click_square(app, "b2")
+    assert app.session is not None
+    assert app.session.log == ["1. ▲ 馬*b2"]
+    assert shown_hand(app, Player.FIRST) == "小槍"
+    assert shown_hand(app, Player.SECOND) == "小槍馬"
+    draw(app)
+
+
+def test_two_pieces_of_a_kind_are_shown_twice_and_either_can_be_dropped() -> None:
+    two = replace(MIDDLE_GUNGI, hand=(PieceType.MAJOR_GENERAL, PieceType.MAJOR_GENERAL))
+    app = App([("두 개", Gungi(two))], OPPONENT_NAME, random_opponent)
+    press(app, "사람")
+    press(app, "대국 시작")
+    assert app.session is not None
+    assert shown_hand(app, Player.FIRST) == "小小"
+    second = [slot for slot in app.hand_slots() if slot.owner is Player.FIRST][1]
+    app.click(second.rect.center)
+    draw(app)
+    click_square(app, "b2")
+    assert app.session.log == ["1. ▲ 小*b2"]
+    assert shown_hand(app, Player.FIRST) == "小"
+
+
+def test_the_hand_slots_do_not_cover_the_board_or_the_buttons() -> None:
+    app = middle_app()
+    assert app.session is not None
+    window = pygame.Rect((0, 0), WINDOW_SIZE)
+    rects = [slot.rect for slot in app.hand_slots()]
+    others = [button.rect for button in app.buttons()]
+    others += [app.square_rect(square) for square in range(49)]
+    for index, rect in enumerate(rects):
+        assert window.contains(rect)
+        assert rect.collidelist(others) == -1
+        assert rect.collidelist(rects[index + 1 :]) == -1
+
+
+def test_hovering_a_drop_target_previews_the_dropped_piece() -> None:
+    app = middle_app()
+    click_hand(app, Player.FIRST, "馬")
+    hover_square(app, "c2")
+    assert app.session is not None
+    game = app.session.game
+    assert app.preview is not None
+    assert game.tower(app.preview, game.geometry.square_named("c2")) == (
+        (Player.FIRST, "侍"),
+        (Player.FIRST, "馬"),
+    )
+    draw(app)
+    # 아직 두지 않았다. 놓을 수 없는 칸에는 미리보기가 없다.
+    assert app.session.log == []
+    hover_square(app, "c3")
+    assert app.preview is None
+
+
+def test_a_picked_hand_piece_can_be_cancelled() -> None:
+    app = middle_app()
+    assert app.session is not None
+    for cancel in (lambda: click_hand(app, Player.FIRST, "小"), lambda: app.click((5, 5))):
+        click_hand(app, Player.FIRST, "小")
+        assert app.session.selected_hand is not None
+        draw(app)
+        cancel()
+        assert app.session.selected_hand is None
+        assert app.session.log == []
+
+
+@pytest.mark.parametrize("variant", [VARIANTS[0][0], VARIANTS[1][0]])
+def test_the_variants_without_hands_show_no_hand(variant: str) -> None:
+    app = new_app()
+    assert app.hand_slots() == []
+    press(app, variant)
+    press(app, "대국 시작")
+    assert app.hand_slots() == []
+
+
+def test_the_random_opponent_plays_the_middle_variant_to_the_end() -> None:
+    app = new_app()
+    press(app, MIDDLE_NAME)
+    press(app, "대국 시작")
+    session = app.session
+    assert session is not None
+    mine = random_opponent(session.game, 3)
+    while session.outcome is None:
+        if not session.opponent_to_move:
+            move = mine(session.position)
+            if isinstance(move, GungiDrop):
+                session.click_hand(session.position.player, move.kind)
+                session.click(move.target)
+            else:
+                session.click(move.source)
+                session.click(move.target)
+                if session.choosing is not None:
+                    session.choose(stack=move.stack)
+        wait_for_opponent(app)
+    draw(app)
+    assert app.result_text() is not None
+
+
+def test_a_recommended_drop_is_drawn() -> None:
+    def advise(position) -> Iterator[tuple[list, float]]:
+        game = VARIANTS[2][1]
+        yield [(game.parse_move("小*b2"), 0.6), (game.parse_move("馬*b2"), 0.4)], 0.1
+
+    app = App(
+        VARIANTS,
+        OPPONENT_NAME,
+        random_opponent,
+        advisors={MIDDLE_NAME: advise},
+        background=Immediately(),
+    )
+    press(app, MIDDLE_NAME)
+    press(app, "대국 시작")
+    press(app, "AI 추천수")
+    assert [share for _, share in app.advice] == [0.6, 0.4]
+    draw(app)

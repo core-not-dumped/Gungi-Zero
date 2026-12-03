@@ -24,6 +24,11 @@ class PieceType(Enum):
     GENERAL = auto()  # 大
     LANCE = auto()  # 槍
     PAWN = auto()  # 兵
+    LIEUTENANT_GENERAL = auto()  # 中
+    SAMURAI = auto()  # 侍
+    NINJA = auto()  # 忍
+    MAJOR_GENERAL = auto()  # 小
+    RIDER = auto()  # 馬
 
 
 @dataclass(frozen=True, slots=True)

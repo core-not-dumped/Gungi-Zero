@@ -3,7 +3,15 @@
 import pytest
 
 from games.base import Outcome, Player
-from games.mini_gungi import EndReason, Gungi, GungiMove, GungiPosition
+from games.middle_gungi import MIDDLE_GUNGI
+from games.mini_gungi import (
+    AnyGungiMove,
+    EndReason,
+    Gungi,
+    GungiMove,
+    GungiPosition,
+    PieceType,
+)
 from games.nano_gungi import NANO_GUNGI
 from ui.session import PlaySession
 
@@ -41,7 +49,7 @@ MARSHAL_IN_REACH = """\
 
 
 def square(name: str) -> int:
-    return GAME.parse_move(f"{name}-{name}").source
+    return GAME.geometry.square_named(name)
 
 
 def session_at(text: str) -> PlaySession:
@@ -167,7 +175,7 @@ def test_the_game_ends_with_a_result_and_ignores_further_clicks() -> None:
     assert session.selected is None
 
 
-def first_legal(position: GungiPosition) -> GungiMove:
+def first_legal(position: GungiPosition) -> AnyGungiMove:
     return GAME.legal_moves(position)[0]
 
 
@@ -208,7 +216,7 @@ def test_the_opponent_does_not_move_after_the_game_ends() -> None:
 
 # 묘수풀이: MARSHAL_IN_REACH 에서 ▲ 가 a3-b4 로 帥 를 잡으면 이긴다.
 def puzzle_session() -> PlaySession:
-    def first_move(position: GungiPosition) -> GungiMove:
+    def first_move(position: GungiPosition) -> AnyGungiMove:
         return GAME.legal_moves(position)[0]
 
     start = GAME.parse(MARSHAL_IN_REACH)
@@ -291,7 +299,7 @@ def test_the_opponents_piece_shows_where_it_could_go_on_its_turn() -> None:
     assert session.targets == frozenset()
     # ▽ 차례라면 c3 의 ▽兵 이 두는 수의 도착 칸이다(c2 의 ▲兵 잡기·쌓기 포함).
     second = GAME.parse(FACE_TO_FACE.replace("차례: ▲", "차례: ▽"))
-    expected = {m.target for m in GAME.legal_moves(second) if m.source == square("c3")}
+    expected = {m.target for m in GAME.piece_moves(second, square("c3"))}
     assert session.peek_targets == frozenset(expected)
     assert "c2" in peek_targets(session)
     assert session.position == GAME.parse(FACE_TO_FACE)
@@ -320,3 +328,148 @@ def test_a_selected_piece_still_captures_the_opponents_piece() -> None:
     click(session, "a3", "b4")
     assert session.peeked is None
     assert session.outcome is not None
+
+
+# 손패 놓기 (미들 군의).
+
+MIDDLE = Gungi(MIDDLE_GUNGI)
+RIDER, MAJOR, LANCE = PieceType.RIDER, PieceType.MAJOR_GENERAL, PieceType.LANCE
+
+# 앞줄이 1행이고 ▲馬 하나를 들고 있다. b1 의 ▲兵 위에는 놓아 쌓을 수 있다.
+ONE_IN_HAND = """\
+     a       b       c       d       e       f       g
+ 7   .       .       .       .       .       .      ▽帥
+ 6   .       .       .       .       .       .       .
+ 5   .       .       .       .       .       .       .
+ 4   .       .       .       .       .       .       .
+ 3   .       .       .       .       .       .       .
+ 2   .       .       .       .       .       .       .
+ 1  ▲帥     ▲兵      .      ▽兵      .       .       .
+손패: ▲馬 ▽小
+차례: ▲   ply: 10
+"""
+
+
+def middle_session() -> PlaySession:
+    return PlaySession(MIDDLE, position=MIDDLE.parse(ONE_IN_HAND))
+
+
+def middle_square(name: str) -> int:
+    return MIDDLE.geometry.square_named(name)
+
+
+def test_picking_a_hand_piece_shows_where_it_can_be_dropped() -> None:
+    session = middle_session()
+    session.click_hand(Player.FIRST, RIDER)
+    assert session.selected_hand is RIDER
+    assert session.selected is None
+    assert session.targets == {middle_square(name) for name in ("b1", "c1", "e1", "f1", "g1")}
+
+
+def test_clicking_a_drop_target_drops_the_piece_and_logs_it() -> None:
+    session = middle_session()
+    session.click_hand(Player.FIRST, RIDER)
+    session.click(middle_square("e1"))
+    assert session.log == ["11. ▲ 馬*e1"]
+    assert session.selected_hand is None
+    assert session.position.player is Player.SECOND
+    assert MIDDLE.hand(session.position, Player.FIRST) == ()
+
+
+def test_a_hand_piece_can_be_dropped_on_an_own_piece() -> None:
+    session = middle_session()
+    session.click_hand(Player.FIRST, RIDER)
+    session.click(middle_square("b1"))
+    # b1 을 고른 것이 아니라 놓은 것이다.
+    assert session.log == ["11. ▲ 馬*b1"]
+    assert MIDDLE.tower(session.position, middle_square("b1")) == (
+        (Player.FIRST, "兵"),
+        (Player.FIRST, "馬"),
+    )
+
+
+@pytest.mark.parametrize("elsewhere", ["a2", "d1", None])
+def test_clicking_a_square_it_cannot_be_dropped_on_cancels(elsewhere: str | None) -> None:
+    session = middle_session()
+    session.click_hand(Player.FIRST, RIDER)
+    session.click(None if elsewhere is None else middle_square(elsewhere))
+    assert session.selected_hand is None
+    assert session.log == []
+
+
+def test_clicking_the_same_hand_piece_again_cancels() -> None:
+    session = middle_session()
+    session.click_hand(Player.FIRST, RIDER)
+    session.click_hand(Player.FIRST, RIDER)
+    assert session.selected_hand is None
+    assert session.targets == frozenset()
+
+
+def test_a_board_piece_and_a_hand_piece_are_not_selected_together() -> None:
+    session = middle_session()
+    session.click(middle_square("b1"))
+    session.click_hand(Player.FIRST, RIDER)
+    assert (session.selected, session.selected_hand) == (None, RIDER)
+    # a1 은 놓을 수 없는 내 말이라 그 말을 고른다.
+    session.click(middle_square("a1"))
+    assert (session.selected, session.selected_hand) == (middle_square("a1"), None)
+
+
+@pytest.mark.parametrize(
+    ("player", "kind"),
+    [
+        (Player.SECOND, MAJOR),  # 상대의 손패
+        (Player.FIRST, LANCE),  # 이미 놓았다
+    ],
+)
+def test_a_hand_piece_that_cannot_be_played_is_not_selected(
+    player: Player, kind: PieceType
+) -> None:
+    session = middle_session()
+    session.click(middle_square("b1"))
+    session.click_hand(player, kind)
+    assert session.selected_hand is None
+    # 고른 것이 있으면 푼다.
+    assert session.selected is None
+    assert session.targets == frozenset()
+
+
+def test_a_hand_piece_is_not_selected_on_the_opponents_turn_or_after_the_end() -> None:
+    def never(position: GungiPosition) -> AnyGungiMove:
+        raise AssertionError
+
+    position = MIDDLE.parse(ONE_IN_HAND)
+    session = PlaySession(MIDDLE, never, Player.FIRST, position)
+    session.click_hand(Player.FIRST, RIDER)
+    assert session.selected_hand is None
+
+    over = MIDDLE.parse(ONE_IN_HAND.replace("ply: 10", "ply: 300"))
+    session = PlaySession(MIDDLE, position=over)
+    assert session.outcome is Outcome.DRAW
+    session.click_hand(Player.FIRST, RIDER)
+    assert session.selected_hand is None
+
+
+def test_picking_a_hand_piece_while_asked_to_choose_cancels_the_choice() -> None:
+    # b1 의 ▲兵 앞에 ▽兵 이 있어 잡기와 쌓기를 고른다.
+    text = ONE_IN_HAND.replace(" 2   .       . ", " 2   .      ▽兵")
+    session = PlaySession(MIDDLE, position=MIDDLE.parse(text))
+    session.click(middle_square("b1"))
+    session.click(middle_square("b2"))
+    assert session.choosing == middle_square("b2")
+    session.click_hand(Player.FIRST, RIDER)
+    assert session.choosing is None
+    assert session.selected is None
+    assert session.log == []
+
+
+def test_the_opponent_can_drop() -> None:
+    def drop(position: GungiPosition) -> AnyGungiMove:
+        return MIDDLE.parse_move("小*f7")
+
+    position = MIDDLE.parse(ONE_IN_HAND)
+    session = PlaySession(MIDDLE, drop, Player.SECOND, position)
+    session.click_hand(Player.FIRST, RIDER)
+    session.click(middle_square("c1"))
+    session.play_opponent()
+    assert session.log == ["11. ▲ 馬*c1", "12. ▽ 小*f7"]

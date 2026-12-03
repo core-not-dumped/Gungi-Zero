@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from functools import partial
 
 from eval.alphabeta import AlphaBetaAI
-from games.mini_gungi import SIDES, Gungi, GungiMove, GungiPosition, PieceType
+from games.mini_gungi import SIDES, AnyGungiMove, Gungi, GungiDrop, GungiPosition, PieceType
 
 
 def piece_values(pawn: float, lance: float, general: float) -> Mapping[PieceType, float]:
@@ -60,9 +60,9 @@ def material(position: GungiPosition, values: Mapping[PieceType, float] = PIECE_
 
 def captures_first(
     position: GungiPosition,
-    moves: Sequence[GungiMove],
+    moves: Sequence[AnyGungiMove],
     values: Mapping[PieceType, float] = PIECE_VALUES,
-) -> list[GungiMove]:
+) -> list[AnyGungiMove]:
     """잡기를 먼저(잡히는 말의 가치가 큰 순), 그다음 나머지. 같은 무리 안에서는 받은 순서다.
 
     잡기는 도착 칸의 적 말을 모두 없앤다. 帥 잡기는 가장 먼저 본다.
@@ -70,8 +70,9 @@ def captures_first(
     board = position.engine_position.board
     side = SIDES[position.player]
 
-    def taken(move: GungiMove) -> float:
-        if move.stack:
+    def taken(move: AnyGungiMove) -> float:
+        # 놓기는 잡기가 아니다.
+        if isinstance(move, GungiDrop) or move.stack:
             return 0.0
         enemies = [piece for piece in board[move.target] if piece.owner is not side]
         if any(piece.kind is PieceType.MARSHAL for piece in enemies):
@@ -86,7 +87,7 @@ def captures_first(
 
 def gungi_search_ai(
     game: Gungi, depth: int, seed: int, values: Mapping[PieceType, float] = PIECE_VALUES
-) -> AlphaBetaAI[GungiPosition, GungiMove]:
+) -> AlphaBetaAI[GungiPosition, AnyGungiMove]:
     """군의의 탐색 AI: 말 가치(`values`)의 합으로 평가하고 잡기부터 본다."""
     return AlphaBetaAI(
         game,

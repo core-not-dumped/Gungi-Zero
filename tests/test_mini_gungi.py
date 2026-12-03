@@ -19,6 +19,7 @@ from games.mini_gungi import (
     MARSHAL_ONLY,
     MINI_GUNGI,
     SINGLE_TIER,
+    AnyGungiMove,
     EndReason,
     Gungi,
     GungiMove,
@@ -504,7 +505,7 @@ def pieces(towers: dict[str, list[str]]) -> Counter[str]:
 
 def random_walk(
     game: Gungi, picks: list[int]
-) -> Iterator[tuple[GungiPosition, GungiMove, GungiPosition]]:
+) -> Iterator[tuple[GungiPosition, AnyGungiMove, GungiPosition]]:
     """`picks` 를 따라 두며 `(두기 전 국면, 수, 둔 뒤 국면)` 을 낸다."""
     position = game.initial_position()
     for pick in picks:
@@ -626,20 +627,23 @@ def test_a_position_with_a_long_path_survives_pickling() -> None:
     assert restored.engine_position.earlier_occurrences == 500
 
 
+def moves_from(game: Gungi, position: GungiPosition, source: int) -> tuple[GungiMove, ...]:
+    moves = game.legal_moves(position)
+    return tuple(move for move in moves if isinstance(move, GungiMove) and move.source == source)
+
+
 def test_piece_moves_are_the_moves_of_that_piece_on_its_owners_turn() -> None:
     game = Gungi(MINI_GUNGI)
     first = game.parse(SPEC_BOARD)
     second = game.parse(SPEC_BOARD.replace("차례: ▲", "차례: ▽"))
     for name in ("c4", "b5", "d5"):
-        source = game.parse_move(f"{name}-{name}").source
-        theirs = tuple(move for move in game.legal_moves(second) if move.source == source)
+        source = game.geometry.square_named(name)
+        theirs = moves_from(game, second, source)
         assert theirs
         assert game.piece_moves(first, source) == theirs
     # 내 말은 지금의 합법수 그대로다.
-    own = game.parse_move("c2-c2").source
-    assert game.piece_moves(first, own) == tuple(
-        move for move in game.legal_moves(first) if move.source == own
-    )
+    own = game.geometry.square_named("c2")
+    assert game.piece_moves(first, own) == moves_from(game, first, own)
     # 빈 칸은 수가 없고, 보기만 했을 뿐 국면은 그대로다.
-    assert game.piece_moves(first, game.parse_move("a3-a3").source) == ()
+    assert game.piece_moves(first, game.geometry.square_named("a3")) == ()
     assert game.legal_moves(first) == game.legal_moves(game.parse(SPEC_BOARD))
