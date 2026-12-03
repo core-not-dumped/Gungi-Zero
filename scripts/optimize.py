@@ -42,8 +42,10 @@ study 전체에서 끝낸(완료와 중단) 시도의 수이고, 함께 돌던 �
 
 미니와 같은 방식(Gumbel, 상대 패널 승점, `--confirm`)이다. 다른 점:
 
-- 신경망은 10x128 로 고정이라 `network` 를 고르지 않고, Gumbel 의 후보 수(`considered`, 8·16·32)를
-  더 고른다. 평균 합법수가 미니 14.7, 미들 43.8 이라서다 (스펙).
+- 신경망은 10x128 로 고정이라 `network` 를 고르지 않고, Gumbel 의 후보 수(`considered`, 8·16·32),
+  가중치 감쇠(1e-5~1e-3), 가중치 평균(M7, 0·0.99·0.999)을 더 고른다. 학습률은 1e-4~1e-3, 탐색
+  횟수는 64~300, 버퍼는 10~100 세대다 (분기·신경망·판 길이가 미니와 달라서)다.
+  후보 수는 평균 합법수가 미니 14.7, 미들 43.8 이라서다 (스펙). 배치는 256 고정이다.
 - 자가 대국은 Rust 로 둔다(`self_play_engine="rust"`, ADR-0012). Rust 모듈이 없으면 학습이 멈춘다.
 - 상대 패널의 다섯 번째 상대(짧게 학습한 세대)는 아직 없어 `--panel-checkpoint` 가 필수다. 이것을
   정하고 Optuna 를 시작하면 바꾸지 않는다(지문이 study 에 남는다). 탐색 AI 깊이 3 을 뺄지는 측정해
@@ -100,6 +102,14 @@ MIDDLE_STUDY_NAME = "middle-optuna"
 # 폴더와 wandb run 이름에 쓰는 게임 이름.
 RUN_PREFIXES = {MINI: "mini", MIDDLE: "middle"}
 MINI_BUFFER_RANGE = (5, 40)
+MINI_LEARNING_RATE_RANGE = (1e-4, 3e-3)
+MINI_SIMULATIONS_RANGE = (32, 200)
+# 미들은 분기가 3배(43.8 vs 14.7)라 탐색을 늘리고, 신경망이 커서(10x128) 학습률 상한을 낮춘다.
+MIDDLE_LEARNING_RATE_RANGE = (1e-4, 1e-3)
+MIDDLE_SIMULATIONS_RANGE = (64, 300)
+MIDDLE_WEIGHT_DECAY_RANGE = (1e-5, 1e-3)
+# 0 은 가중치 평균을 끈다 (M7).
+MIDDLE_WEIGHT_AVERAGE_DECAYS = (0.0, 0.99, 0.999)
 # 세대 수. **잠정**: 상한은 샘플 한 건의 메모리를 재고 다시 정한다 (티켓 04).
 MIDDLE_BUFFER_RANGE = (10, 100)
 # Gumbel 의 후보 수 (스펙).
@@ -205,12 +215,15 @@ def suggest_mini(
     에서도 강했기 때문이다. c_scale 은 mctx 기본 0.1 과 논문의 1.0 을 안에 둔다.
     미들은 신경망 크기를 고르지 않고(10x128), Gumbel 의 후보 수를 고른다."""
     # 미들은 한 판이 길어(랜덤 대국 길이 중앙값 89수) 버퍼를 더 넓게 본다. 상한은 메모리로 정한다.
-    buffer_range = MIDDLE_BUFFER_RANGE if game == MIDDLE else MINI_BUFFER_RANGE
+    middle = game == MIDDLE
+    buffer_range = MIDDLE_BUFFER_RANGE if middle else MINI_BUFFER_RANGE
+    rate_range = MIDDLE_LEARNING_RATE_RANGE if middle else MINI_LEARNING_RATE_RANGE
+    simulations_range = MIDDLE_SIMULATIONS_RANGE if middle else MINI_SIMULATIONS_RANGE
     values: dict[str, Any] = {
         "method": method,
-        "learning_rate": trial.suggest_float("learning_rate", 1e-4, 3e-3, log=True),
+        "learning_rate": trial.suggest_float("learning_rate", *rate_range, log=True),
         "steps_per_generation": trial.suggest_int("steps_per_generation", 50, 400, log=True),
-        "simulations": trial.suggest_int("simulations", 32, 200, step=4),
+        "simulations": trial.suggest_int("simulations", *simulations_range, step=4),
         "episodes_per_generation": trial.suggest_int("episodes_per_generation", 50, 300, step=50),
         "buffer_generations": trial.suggest_int("buffer_generations", *buffer_range),
     }
@@ -222,7 +235,13 @@ def suggest_mini(
     if method == "puct":
         values["c_puct"] = trial.suggest_float("c_puct", 1.0, 3.0)
         values["dirichlet_epsilon"] = trial.suggest_float("dirichlet_epsilon", 0.15, 0.35)
-    if game == MIDDLE:
+    if middle:
+        values["weight_decay"] = trial.suggest_float(
+            "weight_decay", *MIDDLE_WEIGHT_DECAY_RANGE, log=True
+        )
+        values["weight_average_decay"] = trial.suggest_categorical(
+            "weight_average_decay", list(MIDDLE_WEIGHT_AVERAGE_DECAYS)
+        )
         return values
     blocks, channels = NETWORKS[trial.suggest_categorical("network", list(NETWORKS))]
     return {**values, "blocks": blocks, "channels": channels}
@@ -234,7 +253,10 @@ def first_trials(game: str, method: str = MINI_METHOD) -> tuple[dict[str, Any], 
     first = tuple({**params, **_MINI_FIRST_BY_METHOD[method]} for params in MINI_FIRST_TRIALS)
     if game == MIDDLE:
         # 신경망은 고정이고, 후보 수는 미니의 16 이다.
-        extra = {"considered": 16} if method == "gumbel" else {}
+        # 가중치 감쇠는 지금 값 1e-4, 가중치 평균은 끈 상태다.
+        extra = {"weight_decay": 1e-4, "weight_average_decay": 0.0}
+        if method == "gumbel":
+            extra["considered"] = 16
         return tuple(
             {**{k: v for k, v in params.items() if k != "network"}, **extra} for params in first
         )

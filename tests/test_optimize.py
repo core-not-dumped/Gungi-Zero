@@ -733,6 +733,10 @@ def test_the_middle_values_keep_the_network_and_add_the_gumbel_candidates() -> N
     # 신경망 크기는 고르지 않고, 후보 수가 8·16·32 에서 고른 값이다 (스펙).
     assert "network" not in seen
     assert set(seen["considered"]) == {8, 16, 32}
+    assert min(seen["learning_rate"]) >= 1e-4 and max(seen["learning_rate"]) <= 1e-3
+    assert min(seen["simulations"]) >= 64 and max(seen["simulations"]) <= 300
+    assert min(seen["weight_decay"]) >= 1e-5 and max(seen["weight_decay"]) <= 1e-3
+    assert set(seen["weight_average_decay"]) == {0.0, 0.99, 0.999}
     assert 10 <= min(seen["buffer_generations"]) < 20
     assert 80 < max(seen["buffer_generations"]) <= 100
 
@@ -749,6 +753,8 @@ def test_the_middle_values_keep_the_network_and_add_the_gumbel_candidates() -> N
                     "initial_start_fraction": 0.6,
                     "c_scale": 0.5,
                     "considered": 32,
+                    "weight_decay": 3e-4,
+                    "weight_average_decay": 0.99,
                 }
             ),
             "gumbel",
@@ -757,6 +763,7 @@ def test_the_middle_values_keep_the_network_and_add_the_gumbel_candidates() -> N
     )
     assert setup.training.self_play.gumbel is not None
     assert setup.training.self_play.gumbel.considered == 32
+    assert (setup.training.weight_decay, setup.training.weight_average_decay) == (3e-4, 0.99)
     assert (setup.network.blocks, setup.network.channels) == (10, 128)
 
 
@@ -816,6 +823,8 @@ def test_the_middle_batch_size_is_fixed_at_256_and_not_tuned() -> None:
             "initial_start_fraction": 0.6,
             "c_scale": 0.5,
             "considered": 16,
+            "weight_decay": 1e-4,
+            "weight_average_decay": 0.0,
         }
     )
     assert "batch_size" not in suggest_mini(trial, "gumbel", "middle-gungi")
