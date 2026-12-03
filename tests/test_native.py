@@ -25,20 +25,28 @@ from ai.self_play import SampleExtras, SelfPlayConfig, play_self_play_episodes
 from ai.training import TrainingConfig
 from ai.workers import SelfPlayWorkers
 from engine.pieces import PieceType
+from engine.position import Position
 from games.base import Outcome, Player
 from games.middle_gungi import MIDDLE_GUNGI
-from games.mini_gungi import MINI_GUNGI, Gungi, GungiMove, GungiPosition, Placement
+from games.mini_gungi import (
+    MINI_GUNGI,
+    Gungi,
+    GungiDrop,
+    GungiMove,
+    GungiPosition,
+    Placement,
+)
 from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import TicTacToe
 from native import self_play as native
-from native.rules import RustModuleMissing, path_nodes, rust_rules, tower_code
+from native.rules import RustModuleMissing, cells, path_nodes, rust_rules
 from scripts.shared.engines import self_player
 from scripts.shared.hyperparameters import GUMBEL, NANO_GUNGI_SELF_PLAY
 from scripts.shared.setups import SETUPS
 from scripts.train import main
 from tests.stub_networks import PerBoardModule
 from tests.test_batched import PerBoardNetwork
-from tests.test_position_cost import VARIANTS, long_walk, random_walk
+from tests.test_position_cost import VARIANTS, WITH_HANDS, long_walk, random_walk
 from tests.test_train_script import METHODS, small
 
 try:
@@ -98,7 +106,7 @@ def repeating_walk(game: Gungi, seed: int) -> list[GungiPosition]:
 
 @cache
 def walks(variant: str) -> tuple[list[GungiPosition], ...]:
-    game = Gungi(VARIANTS[variant])
+    game = Gungi(WITH_HANDS[variant])
     return (
         *(random_walk(game, seed) for seed in range(6)),
         *(long_walk(game, seed) for seed in range(3)),
@@ -110,7 +118,7 @@ def walks(variant: str) -> tuple[list[GungiPosition], ...]:
 
 
 def assert_same_rules(game: Gungi, rules, position: GungiPosition) -> None:
-    path = path_nodes(position.engine_position)
+    path = path_nodes(game, position.engine_position)
     earlier, ending, moves = rules.evaluate(path)
 
     assert earlier == position.engine_position.earlier_occurrences
@@ -124,19 +132,26 @@ def assert_same_rules(game: Gungi, rules, position: GungiPosition) -> None:
         assert isinstance(outcome, Outcome)
         assert outcome.winner is player
     legal = game.legal_moves(position)
+    squares = game.config.square_count
+    hand_kinds = game.config.hand_kinds
+    # 놓기의 출발은 `칸 수 + 손패 종류의 번호` 다.
     assert moves == [
-        (move.source, move.target, move.stack) for move in legal if isinstance(move, GungiMove)
+        (move.source, move.target, move.stack)
+        if isinstance(move, GungiMove)
+        else (squares + hand_kinds.index(move.kind), move.target, False)
+        for move in legal
     ]
     assert rules.encode(path) == game.encode(position).tobytes()
     board = path[-1][0]
+    side = path[-1][1]
     for move, played in zip(legal, moves, strict=True):
-        after = game.apply_move(position, move).engine_position.board
-        assert rules.apply(board, played) == [tower_code(tower) for tower in after]
+        after = game.apply_move(position, move).engine_position
+        assert rules.apply(board, side, played) == cells(game, after)
 
 
-@pytest.mark.parametrize("variant", VARIANTS)
+@pytest.mark.parametrize("variant", WITH_HANDS)
 def test_the_rules_and_the_network_input_are_the_same(variant: str) -> None:
-    game = Gungi(VARIANTS[variant])
+    game = Gungi(WITH_HANDS[variant])
     rules = rust_rules(game)
     for walk in walks(variant):
         for position in walk:
@@ -187,6 +202,62 @@ def test_sums_are_added_in_the_numpy_order(size: int) -> None:
         assert gungi_rust.numpy_sum(values) == numpy_sum(values) == float(np.sum(values))
 
 
+def test_the_middle_walks_cover_drops_stacks_and_both_sides() -> None:
+    game = Gungi(MIDDLE_GUNGI)
+    seen = [position for walk in walks("middle") for position in walk]
+    legal = [(position, game.legal_moves(position)) for position in seen]
+
+    assert {position.player for position, _ in legal} == set(Player)
+    drops = [(p, move) for p, moves in legal for move in moves if isinstance(move, GungiDrop)]
+    assert {move.kind for _, move in drops} == set(MIDDLE_GUNGI.hand_kinds)
+    assert {p.player for p, _ in drops} == set(Player)
+    # 놓아서 2단이 되는 수와, 손패가 모두 빈 국면과, 반복 직전이 있다.
+    assert any(p.engine_position.board[move.target] for p, move in drops)
+    assert any(not any(p.engine_position.hands) for p in seen)
+    assert any(p.engine_position.earlier_occurrences == 1 for p in seen)
+    assert any(game.end_reason(p) is native.EndReason.MARSHAL_CAPTURE for p in seen)
+
+
+def test_a_board_that_came_back_with_other_hands_is_not_a_repeat() -> None:
+    """놓았다가 잡혀 판만 같아진 경우. 판만 보면 앞서 나왔지만 손패가 달라 다른 국면이다."""
+    game = Gungi(MIDDLE_GUNGI)
+    rules = rust_rules(game)
+    start = game.initial_position().engine_position
+    # 손패에서 한 알 줄어든 뒤로는 같은 판이 같은 손패로 돌아온다. 말 수는 늘지 않는다.
+    reduced = (start.hands[0][1:], start.hands[1])
+    path = [start]
+    for ply in range(1, 6):
+        side = start.side if ply % 2 == 0 else start.side.opponent
+        path.append(Position(start.board, side, ply, path[-1], hands=reduced))
+
+    for node in path:
+        assert_same_rules(game, rules, GungiPosition(node))
+    # 2수째의 판은 처음과 같지만 손패가 달라 센 적이 없다. 판만 세면 1 이다.
+    assert [node.earlier_occurrences for node in path] == [0, 0, 0, 1, 1, 2]
+    assert game.end_reason(GungiPosition(path[5])) is native.EndReason.REPETITION
+
+
+def test_positions_with_other_hands_are_different_in_the_answer_memory() -> None:
+    """판과 차례가 같아도 손패가 다르면 답 기억에서 다른 국면이다."""
+    game = Gungi(MIDDLE_GUNGI)
+    start = game.initial_position().engine_position
+    smaller = Position(start.board, start.side, 0, hands=(start.hands[0][1:], start.hands[1]))
+    network = WavyNetwork(game.action_space_size)
+
+    first, second = native.play_games(
+        game,
+        network,
+        SelfPlayConfig(4, gumbel=GUMBEL),
+        [(0, GungiPosition(start)), (0, GungiPosition(smaller))],
+        parallel=2,
+        cache=EvaluationCache(1_000),
+    )
+
+    # 첫 묶음에 두 국면이 모두 들어간다. 손패를 열쇠에 넣지 않으면 한 판으로 합쳐진다.
+    assert network.sizes[0] == 2
+    assert first.legal_masks[0].sum() != second.legal_masks[0].sum()
+
+
 # 탐색
 
 
@@ -224,11 +295,11 @@ def assert_same_searches(
 @pytest.mark.parametrize("gumbel_scale", [0.0, 1.0])
 @pytest.mark.parametrize("simulations", [1, 3, 16, 40])
 @pytest.mark.parametrize("network", NETWORKS)
-@pytest.mark.parametrize("variant", VARIANTS)
+@pytest.mark.parametrize("variant", WITH_HANDS)
 def test_every_search_of_a_game_is_the_same(
     variant: str, network: str, simulations: int, gumbel_scale: float
 ) -> None:
-    game = Gungi(VARIANTS[variant])
+    game = Gungi(WITH_HANDS[variant])
     for seed, c_scale in enumerate([0.1, 0.4]):
         gumbel = replace(GUMBEL, gumbel_scale=gumbel_scale, c_scale=c_scale)
         config = SelfPlayConfig(simulations, gumbel=gumbel)
@@ -246,15 +317,15 @@ def near_the_end(game: Gungi, variant: str) -> list[GungiPosition]:
         found.append(unfinished[-1])
         repeated = [p for p in unfinished if p.engine_position.earlier_occurrences == 1]
         found += repeated[-1:] + repeated[:1]
-        limit = [p for p in unfinished if p.ply >= 190]
+        limit = [p for p in unfinished if p.ply >= game.config.move_limit - 10]
         found += limit[:2]
     return found
 
 
 @pytest.mark.parametrize("network", NETWORKS)
-@pytest.mark.parametrize("variant", VARIANTS)
+@pytest.mark.parametrize("variant", WITH_HANDS)
 def test_searches_after_a_long_path_are_the_same(variant: str, network: str) -> None:
-    game = Gungi(VARIANTS[variant])
+    game = Gungi(WITH_HANDS[variant])
     starts = near_the_end(game, variant)
     assert starts
     config = SelfPlayConfig(24, gumbel=GUMBEL)
@@ -371,6 +442,28 @@ def test_the_self_play_is_the_same(variant: str, parallel: int, remembered: int)
     assert rust_counts == counts
 
 
+@pytest.mark.parametrize("remembered", [0, 40, 10_000])
+def test_the_self_play_with_hands_is_the_same(remembered: int) -> None:
+    """미들 군의: 놓기가 섞인 수와 순서, 답 기억, 지나온 길이 있는 시작 국면이 Python 과 같다."""
+    game = Gungi(MIDDLE_GUNGI)
+    config = SelfPlayConfig(8, gumbel=GUMBEL)
+    games = list(enumerate([*random_starts(game, 4), walks("middle")[0][-1]]))
+    played = []
+    for player in (play_self_play_episodes, native.play_self_play_episodes):
+        network = WavyNetwork(game.action_space_size)
+        memory = EvaluationCache(remembered) if remembered else None
+        results = player(game, network, config, games, parallel=3, cache=memory, extras=EXTRAS)
+        counts = None if memory is None else (memory.asked, memory.evaluated)
+        played.append((results, network.sizes, counts))
+
+    (expected, sizes, counts), (results, rust_sizes, rust_counts) = played
+    for one, other in zip(expected, results, strict=True):
+        assert_close(one, other)
+    assert any(isinstance(move, GungiDrop) for one in results for move in one.episode.moves)
+    assert rust_sizes == sizes
+    assert rust_counts == counts
+
+
 def test_the_self_play_is_the_same_with_a_real_network() -> None:
     game = Gungi(MINI_GUNGI)
     torch.manual_seed(0)
@@ -483,15 +576,20 @@ def test_only_the_gumbel_search_of_gungi_is_played_in_rust() -> None:
         native.check_playable(Gungi(NANO_GUNGI), NANO_GUNGI_SELF_PLAY)
 
 
-def test_a_variant_with_hands_is_not_played_in_rust_yet() -> None:
+def test_a_variant_with_hands_is_played_in_rust() -> None:
     game = Gungi(MIDDLE_GUNGI)
+    native.check_playable(game, SelfPlayConfig(4, gumbel=GUMBEL))
+    rules = rust_rules(game)
+    # 손패가 없어도 새 말을 안다.
+    rust_rules(Gungi(replace(MIDDLE_GUNGI, hand=())))
+    assert rules.evaluate(path_nodes(game, game.initial_position().engine_position))[0] == 0
+
+
+def test_a_hand_of_too_many_kinds_is_refused() -> None:
+    kinds = (PieceType.MAJOR_GENERAL, PieceType.LANCE, PieceType.RIDER, PieceType.SAMURAI)
+    config = replace(MIDDLE_GUNGI, hand=(*kinds, PieceType.NINJA))
     with pytest.raises(ValueError, match="손패"):
-        native.check_playable(game, SelfPlayConfig(4, gumbel=GUMBEL))
-    with pytest.raises(ValueError, match="손패"):
-        rust_rules(game)
-    # 손패를 빼도 Rust 가 모르는 말이 남는다.
-    with pytest.raises(ValueError, match="말만"):
-        rust_rules(Gungi(replace(MIDDLE_GUNGI, hand=())))
+        rust_rules(Gungi(config))
 
 
 def test_the_python_engine_is_the_default() -> None:

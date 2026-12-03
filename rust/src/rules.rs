@@ -1,6 +1,10 @@
 //! 군의의 규칙과 신경망 입력. `engine/rules.py` 와 `games/mini_gungi.py` 를 그대로 옮긴 것이다.
 //!
 //! 규칙을 바꿀 때는 Python 과 함께 고친다. 사거리 표와 변형 설정은 Python 이 넘긴다 (ADR-0012).
+//!
+//! **국면의 칸**: 판은 `squares` 칸의 탑이고, 손패가 있는 변형은 그 뒤에 편마다 칸이 하나 더 붙는다
+//! (`cells`). 손패 칸에는 손패 종류마다 남은 개수를 한 종류에 8비트로 담는다. 그래서 판을 비교하고
+//! 해시하는 곳은 손패까지 함께 보고, 손패가 다른 국면은 다른 국면이다 (ADR-0013).
 
 /// 한 칸의 탑. 아래(1단)부터 한 단에 8비트이고 빈 단은 0 이다. 말 하나는 [`piece`] 로 만든다.
 pub type Tower = u32;
@@ -48,10 +52,11 @@ fn without_top(tower: Tower) -> Tower {
     tower & ((1u64 << below) - 1) as u32
 }
 
-/// 수가 어디에서 오는지. 손패 놓기(新)가 생기면 종류를 더한다 (ADR-0012).
+/// 수가 어디에서 오는지: 판의 칸, 또는 손패의 한 종류(놓기, `hand_kinds` 의 번호).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
     Square(u16),
+    Hand(u8),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,10 +112,22 @@ pub struct Variant {
     pub marshal: usize,
     /// 텐서 평면이 나누는 단의 수.
     pub plane_tiers: usize,
+    /// 손패가 되는 말 종류(말 종류의 번호). 행동 인덱스의 순서다. 손패가 없으면 비어 있다.
+    pub hand_kinds: Vec<usize>,
+    /// 손패 종류마다 한 편이 처음에 가진 개수.
+    pub hand_counts: Vec<u32>,
 }
+
+/// 손패 한 종류의 개수를 담는 비트 수. 손패 칸 하나(`Tower`)에 종류 넷까지 담는다.
+const HAND_BITS: u32 = 8;
 
 pub struct Rules {
     pub squares: usize,
+    width: usize,
+    /// 국면의 칸 수: 판의 칸에 손패 칸(편마다 하나)이 붙는다. 손패가 없으면 `squares` 다.
+    pub cells: usize,
+    pub hand_kinds: Vec<usize>,
+    hand_counts: Vec<u32>,
     max_tier: usize,
     move_limit: u32,
     repetition_limit: u32,
@@ -141,8 +158,21 @@ impl Rules {
         if variant.repetition_limit < 2 || variant.move_limit == 0 {
             return Err("반복 한도는 2 이상, 수 제한은 1 이상이다".into());
         }
+        let hand = variant.hand_kinds.len();
+        if hand > (Tower::BITS / HAND_BITS) as usize || variant.hand_counts.len() != hand {
+            return Err(format!("손패 종류는 {} 개까지다: {hand}", Tower::BITS / HAND_BITS));
+        }
+        if variant.hand_kinds.iter().any(|&kind| kind >= kinds || kind == variant.marshal)
+            || variant.hand_counts.iter().any(|&count| count == 0 || count > u8::MAX as u32)
+        {
+            return Err("손패의 말 종류나 개수가 맞지 않는다".into());
+        }
         let mut rules = Rules {
             squares,
+            width: variant.width,
+            cells: if hand == 0 { squares } else { squares + 2 },
+            hand_kinds: variant.hand_kinds.clone(),
+            hand_counts: variant.hand_counts.clone(),
             max_tier: variant.max_tier,
             move_limit: variant.move_limit,
             repetition_limit: variant.repetition_limit,
@@ -216,7 +246,7 @@ impl Rules {
     ) -> Option<Ending> {
         moves.clear();
         let mut alive = [false; 2];
-        for &tower in board {
+        for &tower in &board[..self.squares] {
             let mut rest = tower;
             while rest != 0 {
                 let piece = rest as u8;
@@ -236,10 +266,7 @@ impl Rules {
         }
         self.piece_moves(board, side, moves);
         if moves.is_empty() {
-            return Some(Ending {
-                winner: Some(opponent(side)),
-                reason: EndReason::NoLegalMoves,
-            });
+            return Some(Ending { winner: Some(opponent(side)), reason: EndReason::NoLegalMoves });
         }
         let reason = if earlier_occurrences + 1 >= self.repetition_limit {
             EndReason::Repetition
@@ -254,7 +281,7 @@ impl Rules {
 
     /// `RuleEngine._moves`·`_piece_moves`: 출발 칸 순서로, 방향마다 가까운 칸부터, 잡기 다음 쌓기.
     fn piece_moves(&self, board: &[Tower], side: Side, moves: &mut Vec<Move>) {
-        for (square, &tower) in board.iter().enumerate() {
+        for (square, &tower) in board[..self.squares].iter().enumerate() {
             if tower == 0 {
                 continue;
             }
@@ -284,6 +311,50 @@ impl Rules {
                 }
             }
         }
+        self.drops(board, side, moves);
+    }
+
+    /// `RuleEngine._drops`: 손패 종류 순서이고 종류 안에서는 칸 번호 순서다. 맨 위가 내 말인 칸
+    /// 중 가장 앞줄까지, 빈칸이나 맨 위가 내 말인 칸에 놓는다.
+    fn drops(&self, board: &[Tower], side: Side, moves: &mut Vec<Move>) {
+        let hand = board.get(self.squares + side as usize).copied().unwrap_or(0);
+        if hand == 0 {
+            return;
+        }
+        let facing = if side == FIRST { 1i32 } else { -1 };
+        let ahead = |square: usize| facing * (square / self.width) as i32;
+        let front = (0..self.squares)
+            .filter(|&square| board[square] != 0 && owner_of(top(board[square])) == side)
+            .map(ahead)
+            .max();
+        let Some(front) = front else { return };
+        for index in 0..self.hand_kinds.len() {
+            if self.hand_left(hand, index) == 0 {
+                continue;
+            }
+            for (square, &tower) in board[..self.squares].iter().enumerate() {
+                if ahead(square) <= front && self.can_drop_on(tower, side) {
+                    moves.push(Move {
+                        source: Source::Hand(index as u8),
+                        target: square as u16,
+                        stack: false,
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn hand_left(&self, hand: Tower, index: usize) -> u32 {
+        (hand >> (HAND_BITS * index as u32)) & 0xFF
+    }
+
+    /// `RuleEngine._can_drop_on`: 帥 위와 꽉 찬 탑에는 못 놓는다.
+    fn can_drop_on(&self, tower: Tower, side: Side) -> bool {
+        if tower == 0 {
+            return true;
+        }
+        let top = top(tower);
+        owner_of(top) == side && kind_of(top) != self.marshal && height(tower) < self.max_tier
     }
 
     /// `RuleEngine._choices`: 말이 있는 칸에서 고를 수 있는 수 (잡기, 쌓기).
@@ -303,12 +374,46 @@ impl Rules {
     pub fn holds(&self, tower: Tower) -> bool {
         let height = height(tower);
         height <= self.max_tier
-            && (0..height).all(|tier| (1..=self.kinds * 2).contains(&(piece_at(tower, tier) as usize)))
+            && (0..height)
+                .all(|tier| (1..=self.kinds * 2).contains(&(piece_at(tower, tier) as usize)))
     }
 
-    /// 합법수를 둔 판을 `board` 에 남긴다. 합법수인지 다시 보지 않는다.
-    pub fn apply(&self, board: &mut [Tower], played: Move) {
-        let Source::Square(source) = played.source;
+    /// 이 변형에 있을 수 있는 손패 칸인지: 종류마다 처음 개수 이하이고 모르는 종류가 없다.
+    pub fn holds_hand(&self, hand: Tower) -> bool {
+        let known = HAND_BITS * self.hand_kinds.len() as u32;
+        (known >= Tower::BITS || hand >> known == 0)
+            && (0..self.hand_kinds.len())
+                .all(|index| self.hand_left(hand, index) <= self.hand_counts[index])
+    }
+
+    /// 판의 `Tower` 와 손패 칸을 나눠 이 변형의 국면인지 본다. 아니면 이유를 돌려준다.
+    pub fn check_cells(&self, cells: &[Tower]) -> Result<(), String> {
+        if cells.len() != self.cells {
+            return Err("판의 칸 수가 맞지 않는다".into());
+        }
+        if cells[..self.squares].iter().any(|&tower| !self.holds(tower)) {
+            return Err("탑에 모르는 말이 있거나 최대 단을 넘는다".into());
+        }
+        if cells[self.squares..].iter().any(|&hand| !self.holds_hand(hand)) {
+            return Err("손패가 이 변형의 손패가 아니다".into());
+        }
+        Ok(())
+    }
+
+    /// `side` 가 둔 합법수의 판을 `board` 에 남긴다. 합법수인지 다시 보지 않는다.
+    pub fn apply(&self, board: &mut [Tower], side: Side, played: Move) {
+        let source = match played.source {
+            Source::Square(source) => source,
+            Source::Hand(index) => {
+                // 손패에서 하나 줄이고 도착 칸의 맨 위에 쌓는다.
+                let slot = self.squares + side as usize;
+                board[slot] -= 1 << (HAND_BITS * index as u32);
+                let kind = self.hand_kinds[index as usize];
+                let piece = (kind * 2) as u8 + side + 1;
+                board[played.target as usize] = push(board[played.target as usize], piece);
+                return;
+            }
+        };
         let from = board[source as usize];
         let mover = top(from);
         let mut below = board[played.target as usize];
@@ -327,32 +432,38 @@ impl Rules {
         board[played.target as usize] = push(below, mover);
     }
 
+    /// 옮기기(출발 칸 * 도착 칸 * 쌓기 여부) 뒤에 놓기(손패 종류 * 도착 칸)가 온다 (ADR-0013).
     pub fn action_space_size(&self) -> usize {
-        2 * self.squares * self.squares
+        (2 * self.squares + self.hand_kinds.len()) * self.squares
     }
 
     pub fn action_index(&self, played: Move) -> usize {
-        let Source::Square(source) = played.source;
-        let pair = source as usize * self.squares + played.target as usize;
-        played.stack as usize * self.squares * self.squares + pair
+        match played.source {
+            Source::Square(source) => {
+                let pair = source as usize * self.squares + played.target as usize;
+                played.stack as usize * self.squares * self.squares + pair
+            }
+            Source::Hand(index) => {
+                (2 * self.squares + index as usize) * self.squares + played.target as usize
+            }
+        }
     }
 
-    /// 정규형 프레임의 행동 인덱스. 후수 차례면 두 칸을 180° 돌린다.
+    /// 정규형 프레임의 행동 인덱스. 후수 차례면 칸을 180° 돌린다(놓기는 도착 칸만).
     pub fn canonical_action_index(&self, side: Side, played: Move) -> usize {
         if side == FIRST {
             return self.action_index(played);
         }
-        let Source::Square(source) = played.source;
         let last = self.squares as u16 - 1;
-        self.action_index(Move {
-            source: Source::Square(last - source),
-            target: last - played.target,
-            stack: played.stack,
-        })
+        let source = match played.source {
+            Source::Square(source) => Source::Square(last - source),
+            hand @ Source::Hand(_) => hand,
+        };
+        self.action_index(Move { source, target: last - played.target, stack: played.stack })
     }
 
     pub fn planes(&self) -> usize {
-        2 * self.kinds * self.plane_tiers + 2
+        2 * self.kinds * self.plane_tiers + 2 * self.hand_kinds.len() + 2
     }
 
     /// 신경망 입력의 실수 개수.
@@ -371,13 +482,23 @@ impl Rules {
     ) {
         let squares = self.squares;
         out.fill(0.0);
-        for (square, &tower) in board.iter().enumerate() {
+        for (square, &tower) in board[..squares].iter().enumerate() {
             let seen_at = if side == SECOND { squares - 1 - square } else { square };
             for tier in 0..height(tower) {
                 let piece = piece_at(tower, tier);
                 let owner = (owner_of(piece) != side) as usize;
                 let plane = (owner * self.kinds + kind_of(piece)) * self.plane_tiers + tier;
                 out[plane * squares + seen_at] = 1.0;
+            }
+        }
+        // 손패: (나, 상대)의 종류마다 남은 개수를 처음 개수로 나눈 값으로 채운다.
+        let mut plane = self.kinds * 2 * self.plane_tiers;
+        for owner in [side, opponent(side)] {
+            let hand = board.get(squares + owner as usize).copied().unwrap_or(0);
+            for index in 0..self.hand_kinds.len() {
+                let share = self.hand_left(hand, index) as f64 / self.hand_counts[index] as f64;
+                out[plane * squares..(plane + 1) * squares].fill(share as f32);
+                plane += 1;
             }
         }
         let counted = (self.planes() - 2) * squares;
@@ -392,8 +513,8 @@ impl Rules {
             out.extend_from_slice(board);
             return;
         }
-        // 주인을 바꾸는 것은 말 번호에서 1 을 더하거나 빼는 것이다.
-        out.extend(board.iter().rev().map(|&tower| {
+        // 주인을 바꾸는 것은 말 번호에서 1 을 더하거나 빼는 것이다. 손패 칸도 (나, 상대)로 바꾼다.
+        out.extend(board[..self.squares].iter().rev().map(|&tower| {
             let mut swapped = 0;
             for tier in 0..height(tower) {
                 let piece = piece_at(tower, tier);
@@ -402,6 +523,9 @@ impl Rules {
             }
             swapped
         }));
+        if self.cells > self.squares {
+            out.extend([board[self.squares + 1], board[self.squares]]);
+        }
     }
 }
 

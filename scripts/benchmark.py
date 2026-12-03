@@ -5,7 +5,8 @@ uv run python -m scripts.benchmark --method puct gumbel
 uv run python -m scripts.benchmark --method gumbel --engine python rust
 
 나노 군의는 학습된 체크포인트(`nano-long` 660세대), 미니 군의는 고정 시드로 만든 학습하지 않은
-신경망(`--mini-checkpoint` 로 바꾼다)으로 둔다. 시작 국면과 대국의 시드는 학습과 같은 방식
+신경망(`--mini-checkpoint`·`--middle-checkpoint` 로 바꾼다)으로 둔다. 미들 군의는
+`--game middle-gungi` 로 고를 때만 잰다. 시작 국면과 대국의 시드는 학습과 같은 방식
 (`ai.training.draw_games`)으로 고정 시드에서 뽑는다. 같은 세대를 `--repeats` 번 두어 가장 빠른
 값을 쓴다. 학습은 그 세대의 학습 샘플로 `steps_per_generation` 스텝이고, 매번 같은 가중치의
 복사본에서 시작한다.
@@ -45,7 +46,9 @@ from scripts.shared.engines import self_player
 from scripts.shared.self_play_starts import self_play_start
 from scripts.shared.setups import SEARCH_METHODS, SETUPS, GameSetup, with_method
 
-GAMES = ("nano-gungi", "mini-gungi")
+GAMES = ("nano-gungi", "mini-gungi", "middle-gungi")
+# `--game` 을 주지 않을 때 재는 게임. 미들은 느려서 고를 때만 잰다.
+DEFAULT_GAMES = ("nano-gungi", "mini-gungi")
 NANO_CHECKPOINT = Path("checkpoints/nano-long/generation-0660.pt")
 # 미니 군의의 신경망과 시작 국면·대국 시드를 뽑는 시드.
 NETWORK_SEED = 0
@@ -265,10 +268,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--nano-checkpoint", type=Path, default=NANO_CHECKPOINT)
     # 미니 군의는 학습한 체크포인트가 아직 없다. 생기면(5단계) 대국 길이가 달라져 다시 잰다.
     parser.add_argument("--mini-checkpoint", type=Path, help="없으면 학습하지 않은 신경망")
+    parser.add_argument("--middle-checkpoint", type=Path, help="없으면 학습하지 않은 신경망")
     args = parser.parse_args(argv)
 
     rows = []
-    for name in args.game or GAMES:
+    for name in args.game or DEFAULT_GAMES:
         config = SETUPS[name].training
         changes = {
             "parallel_games": args.parallel,
@@ -290,7 +294,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             config,
             episodes=args.episodes,
             device=args.device,
-            checkpoint=args.nano_checkpoint if name == "nano-gungi" else args.mini_checkpoint,
+            checkpoint={
+                "nano-gungi": args.nano_checkpoint,
+                "mini-gungi": args.mini_checkpoint,
+                "middle-gungi": args.middle_checkpoint,
+            }[name],
         )
         # 프로파일은 작업자 프로세스 안을 보지 못해 따로 정하지 않으면 작업자 1개다.
         default_workers = 1 if args.profile else config.self_play_workers

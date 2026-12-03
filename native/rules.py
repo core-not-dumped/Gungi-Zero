@@ -7,15 +7,21 @@ from typing import Any
 
 from engine.movement import MOVEMENT
 from engine.pieces import Piece, PieceType, Side
-from engine.position import Position, Tower
-from games.mini_gungi import BASIC_KINDS, PLANE_TIERS, Gungi
+from engine.position import Hand, Position
+from games.mini_gungi import PLANE_TIERS, Gungi
 
 BUILD_COMMAND = "uv run python -m scripts.build_rust"
 
 # Rust 의 차례 번호 순서다.
 SIDES = (Side.FIRST, Side.SECOND)
 
-# 지나온 국면 하나: 칸마다의 탑, 차례(선수 0, 후수 1), `ply`.
+# 손패 한 종류의 개수를 담는 비트 수 (`rust/src/rules.rs` 의 `HAND_BITS`).
+HAND_BITS = 8
+# 한 편의 손패는 한 칸의 값이다. 종류마다 한 종류에 8비트이고 종류 순서는 `hand_kinds` 다.
+MOST_HAND_KINDS = 4
+
+# 지나온 국면 하나: 칸마다의 탑 뒤에 손패 칸(손패가 있는 변형이면 선수, 후수), 차례(선수 0,
+# 후수 1), `ply`.
 PathNode = tuple[list[int], int, int]
 
 
@@ -35,18 +41,16 @@ def rust_module() -> ModuleType:
 
 
 def check_supported(game: Gungi) -> None:
-    """Rust 가 아직 모르는 규칙(손패, 나노·미니에 없는 말)을 쓰는 변형이면 `ValueError`."""
-    if game.config.hand:
-        raise ValueError("Rust 는 손패 놓기를 아직 모른다 (.scratch/middle-gungi/issues/03)")
-    # 말 번호(`_PIECE_CODES`)가 변형과 상관없이 나노·미니의 목록으로 고정돼 있다.
-    if game.config.kinds != BASIC_KINDS:
-        raise ValueError(f"Rust 는 나노와 미니의 말만 안다: {game.config.kinds}")
+    """Rust 가 모르는 변형이면 `ValueError`. 손패 종류가 너무 많으면 칸 하나에 담지 못한다."""
+    if len(game.config.hand_kinds) > MOST_HAND_KINDS:
+        raise ValueError(f"Rust 의 손패는 {MOST_HAND_KINDS} 종류까지다: {game.config.hand_kinds}")
 
 
 def rust_rules(game: Gungi) -> Any:
     """`game` 의 규칙을 아는 Rust 객체."""
     check_supported(game)
     config = game.config
+    kinds = config.kinds
     return rust_module().Rules(
         width=config.width,
         height=config.height,
@@ -54,34 +58,47 @@ def rust_rules(game: Gungi) -> Any:
         move_limit=config.move_limit,
         repetition_limit=config.repetition_limit,
         movement=[
-            [(ray.column_step, ray.row_step, ray.reach) for ray in MOVEMENT[kind]]
-            for kind in BASIC_KINDS
+            [(ray.column_step, ray.row_step, ray.reach) for ray in MOVEMENT[kind]] for kind in kinds
         ],
-        marshal=BASIC_KINDS.index(PieceType.MARSHAL),
+        marshal=kinds.index(PieceType.MARSHAL),
         plane_tiers=PLANE_TIERS,
+        hand_kinds=[kinds.index(kind) for kind in config.hand_kinds],
+        hand_counts=[config.hand.count(kind) for kind in config.hand_kinds],
     )
 
 
-# 말 → Rust 의 말 번호. 0 은 빈 단이다 (`rust/src/rules.rs`).
-_PIECE_CODES = {
-    Piece(kind, side): kind_number * len(SIDES) + side_number + 1
-    for kind_number, kind in enumerate(BASIC_KINDS)
-    for side_number, side in enumerate(SIDES)
-}
+def piece_codes(game: Gungi) -> dict[Piece, int]:
+    """말 → Rust 의 말 번호. 0 은 빈 단이고 번호는 말 목록의 순서를 따른다 (`rust/src/rules.rs`)."""
+    return {
+        Piece(kind, side): kind_number * len(SIDES) + side_number + 1
+        for kind_number, kind in enumerate(game.config.kinds)
+        for side_number, side in enumerate(SIDES)
+    }
 
 
-def tower_code(tower: Tower) -> int:
-    """탑 → Rust 의 탑. 아래(1단)부터 한 단에 8비트다."""
-    code = 0
-    for tier, piece in enumerate(tower):
-        code |= _PIECE_CODES[piece] << (8 * tier)
-    return code
+def hand_code(game: Gungi, hand: Hand) -> int:
+    """손패 → Rust 의 손패 칸. 손패 종류마다 남은 개수를 8비트씩 담는다."""
+    return sum(
+        hand.count(kind) << (HAND_BITS * index) for index, kind in enumerate(game.config.hand_kinds)
+    )
 
 
-def path_nodes(position: Position) -> list[PathNode]:
+def cells(game: Gungi, position: Position, codes: dict[Piece, int] | None = None) -> list[int]:
+    """국면 하나의 칸 전부: 판의 탑들, 손패가 있는 변형이면 그 뒤에 선수와 후수의 손패."""
+    codes = piece_codes(game) if codes is None else codes
+    squares = [
+        sum(codes[piece] << (8 * tier) for tier, piece in enumerate(tower))
+        for tower in position.board
+    ]
+    if game.config.hand_kinds:
+        squares += [hand_code(game, hand) for hand in position.hands]
+    return squares
+
+
+def path_nodes(game: Gungi, position: Position) -> list[PathNode]:
     """지나온 국면 전부. 새것이 뒤다."""
+    codes = piece_codes(game)
     nodes = [
-        ([tower_code(tower) for tower in node.board], SIDES.index(node.side), node.ply)
-        for node in position.path()
+        (cells(game, node, codes), SIDES.index(node.side), node.ply) for node in position.path()
     ]
     return nodes[::-1]

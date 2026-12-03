@@ -50,6 +50,7 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 - 학습 샘플은 합법수의 자리만 저장한다(`TrainingSample.policy`). 모든 게임이 같고, 같은 시드의 학습 결과는 줄이기 전과 같다.
 - 시작 판은 `scripts/shared/middle_openings.json` 의 수순을 다시 둔다. **규칙을 바꾸면** `uv run python -m scripts.draw_openings --game middle-gungi --workers 16`(약 25분)으로 다시 뽑고 `scripts/shared/openings.py` 와 ADR-0013 의 지문을 고친다.
 - 말 가치는 `scripts.compare_piece_values --game middle-gungi` 의 리그로 골랐다(big-sliders). 손패의 말도 센다.
+- `--self-play-engine rust` 로 자가 대국을 Rust 로 둘 수 있다(2026-12-04). 손패는 Rust 에서 판 뒤에 붙는 칸 둘에 담는다(ADR-0012). 손패가 다른 국면은 답 기억에서도 다른 국면이다. `scripts.benchmark --game middle-gungi` 로 잰다(기본 측정 대상은 아니다).
 - 탐색 AI 깊이 1 이 랜덤 AI 를 모두 이겨 둘의 차이를 잴 수 없다. Elo 는 `scripts.rate --game middle-gungi --method gumbel --search-depths 1 2 3 --weak-search` 로 재서 약한 탐색 AI(깊이 1 의 90%·50%, 깊이 2 의 10%)로 사이를 잇는다. 이어서 잰 차이는 바로 두어 잰 차이보다 작게 나올 수 있어, 같은 방법으로 잰 점수끼리만 비교한다. 미니에는 쓰지 않는다.
 
 ### Rust 자가 대국 (6단계, ADR-0012)
@@ -112,7 +113,7 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 4. **Gumbel AlphaZero** — 완료 (2026-11-30). 나노에서 PUCT 와 비교해 ADR-0009 의 규칙으로 **Gumbel** 을 골랐다 (`docs/gumbel-comparison-report.md`). 튜닝 없이, 나노에서의 결론이라 잠정이다
 5. **미니 군의 학습** — 완료 (2026-12-02). 기준은 시험 시작 판에서 랜덤 AI 상대 선수·후수 각 100판 전승(무승부도 실패. 탐색 AI 깊이 1 이 이미 98·99판을 이겨 98판에서 올렸다)과 탐색 AI 상대 Elo 측정이다. 세대별 Elo 상승은 소유자 결정으로 지웠고, 랜덤 AI 점검은 정해진 형식으로 재지 않고 소유자 결정으로 통과 처리했다(연습·시험 시작 판의 다른 측정에서 모두 전승). 미니 Optuna 뒤 두 설정을 하루 학습해 패널 점수로 B 를 골라 `MINI_GUNGI_*` 에 넣었다. B 1020세대는 탐색 AI 깊이 3 보다 Elo 약 260 높고, 100세대 근처부터 오름이 느려졌다. 탐색 방식은 **Gumbel** 이다 (ADR-0010, `docs/mini-training-report.md`)
 6. **학습 최적화** — 미니 군의의 Elo 를 더 높이는 학습 방법을 먼저 찾고, 그 뒤에 자가 대국을 Rust 로 옮기고(티켓 03), 이어서 신경망의 합성곱과 행렬곱을 빠르게 해(티켓 04) 학습 시간을 줄인다(두는 수를 바꾸지 않는 변경, ADR-0008). 먼저 방법 12가지를 구현하고, Elo 비교는 그 뒤에 정한다 (`.scratch/training-methods/spec.md`)
-7. **미들 군의**(7×7, `middle-gungi`) 구현 및 학습 — 손패 놓기를 Python 과 Rust 에 더한다. 설계는 2026-12-03 에 정했다 (`.scratch/middle-gungi/spec.md`, ADR-0013). 규칙과 사람끼리 두는 화면(티켓 01)은 2026-12-03 에 끝났다(소유자 검토 포함). Python 학습 준비(티켓 02)의 코드도 2026-12-03 에 들어갔다. 손패가 있는 변형은 티켓 03 전까지 Rust 로 두지 못하고 시작할 때 막힌다
+7. **미들 군의**(7×7, `middle-gungi`) 구현 및 학습 — 손패 놓기를 Python 과 Rust 에 더한다. 설계는 2026-12-03 에 정했다 (`.scratch/middle-gungi/spec.md`, ADR-0013). 규칙과 사람끼리 두는 화면(티켓 01)은 2026-12-03 에 끝났다(소유자 검토 포함). Python 학습 준비(티켓 02)의 코드도 2026-12-03 에 들어갔다. Rust 에 손패 놓기를 더한 것(티켓 03)도 2026-12-04 에 들어갔다 — 미들 군의도 `--self-play-engine rust` 로 두고 Python 과 같은 수를 둔다(자가 대국 4.1배, `docs/speedup.md`)
 8. **9×9 입문 룰**(고정 배치) 구현 및 학습
 9. **9×9 자유 배치** 구현 및 학습 — 신경망은 몸통 하나에 놓기와 옮기기 출력을 나누기를 추천한다 (`.scratch/nine-gungi/spec.md`)
 

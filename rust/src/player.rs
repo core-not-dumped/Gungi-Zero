@@ -102,7 +102,7 @@ impl Player {
 
     /// 대국 하나를 더한다. `path` 는 지나온 국면의 (판, 차례, `ply`) 이고 새것이 뒤다.
     pub fn start(&mut self, number: usize, path: &[(Vec<Tower>, Side, u32)]) {
-        let mut played = Played::new(self.rules.squares);
+        let mut played = Played::new(self.rules.cells);
         for (board, side, ply) in path {
             played.push(board, *side, *ply);
         }
@@ -202,9 +202,8 @@ impl Player {
         for mut ask in self.asking.drain(..) {
             let task = &mut ask.task;
             task.answer.clear();
-            task.answer.extend(
-                task.asked_indices.iter().map(|&index| logit(ask.row, index as usize)),
-            );
+            task.answer
+                .extend(task.asked_indices.iter().map(|&index| logit(ask.row, index as usize)));
             let value = value(ask.row);
             if let (Some(cache), Some(key)) = (&mut self.cache, ask.key) {
                 self.asked += 1;
@@ -347,7 +346,7 @@ impl Task {
         let chosen = moves[found.chosen];
         self.actions.push(rules.action_index(chosen) as u32);
         let mut board = board.to_vec();
-        rules.apply(&mut board, chosen);
+        rules.apply(&mut board, node.side, chosen);
         self.played.push(&board, 1 - node.side, node.ply + 1);
     }
 }

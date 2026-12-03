@@ -64,7 +64,7 @@ class PlayedGame:
 
 
 def check_playable(game: Game[Any, Any], config: SelfPlayConfig) -> None:
-    """Rust 로 둘 수 없는 게임(손패가 있는 변형 포함)이나 탐색 방식이면 `ValueError`, 모듈이 없으면
+    """Rust 로 둘 수 없는 게임이나 탐색 방식이면 `ValueError`, 모듈이 없으면
     `RustModuleMissing`."""
     if not isinstance(game, Gungi):
         raise ValueError(f"Rust 자가 대국은 군의만 둔다: {type(game).__name__}")
@@ -145,7 +145,7 @@ def play_games(
             number = len(starts)
             starts.append(start)
             noises[number] = np.random.default_rng(seed)
-            player.start(number, path_nodes(start.engine_position))
+            player.start(number, path_nodes(game, start.engine_position))
             advance()
         for finished in player.take_finished():
             number = finished[0]

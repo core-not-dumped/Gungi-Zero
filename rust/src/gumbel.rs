@@ -18,9 +18,9 @@ pub struct GumbelSettings {
     pub gumbel_scale: f64,
 }
 
-/// 대국에서 실제로 지나온 국면. 반복은 이것과 트리의 조상을 함께 센다.
+/// 대국에서 실제로 지나온 국면. 반복은 이것과 트리의 조상을 함께 센다. 판은 손패 칸까지 담는다.
 pub struct Played {
-    squares: usize,
+    cells: usize,
     boards: Vec<Tower>,
     nodes: Vec<PlayedNode>,
 }
@@ -34,8 +34,8 @@ pub struct PlayedNode {
 }
 
 impl Played {
-    pub fn new(squares: usize) -> Played {
-        Played { squares, boards: Vec::new(), nodes: Vec::new() }
+    pub fn new(cells: usize) -> Played {
+        Played { cells, boards: Vec::new(), nodes: Vec::new() }
     }
 
     pub fn push(&mut self, board: &[Tower], side: Side, ply: u32) {
@@ -59,7 +59,7 @@ impl Played {
     }
 
     pub fn board(&self, index: usize) -> &[Tower] {
-        &self.boards[index * self.squares..(index + 1) * self.squares]
+        &self.boards[index * self.cells..(index + 1) * self.cells]
     }
 
     pub fn last(&self) -> (PlayedNode, &[Tower]) {
@@ -103,7 +103,7 @@ pub enum Reached {
 
 /// 한 국면의 트리. 자식마다의 값은 합법수 순서로 이어 붙여 둔다. 탐색마다 비우고 다시 쓴다.
 pub struct Tree {
-    squares: usize,
+    cells: usize,
     actions: usize,
     settings: GumbelSettings,
     nodes: Vec<Node>,
@@ -133,7 +133,7 @@ pub struct Tree {
 impl Tree {
     pub fn new(rules: &Rules, settings: GumbelSettings) -> Tree {
         Tree {
-            squares: rules.squares,
+            cells: rules.cells,
             actions: rules.action_space_size(),
             settings,
             nodes: Vec::new(),
@@ -200,8 +200,8 @@ impl Tree {
 
     /// 평가를 기다리는 국면.
     pub fn leaf_board(&self) -> &[Tower] {
-        let start = self.leaf as usize * self.squares;
-        &self.boards[start..start + self.squares]
+        let start = self.leaf as usize * self.cells;
+        &self.boards[start..start + self.cells]
     }
 
     /// 평가를 기다리는 국면의 (차례, `ply`, 앞선 출현 횟수).
@@ -263,7 +263,10 @@ impl Tree {
         } else {
             let scale = self.settings.gumbel_scale;
             self.noisy_logits.extend(
-                noise.iter().zip(&self.logits[..count]).map(|(gumbel, logit)| scale * gumbel + logit),
+                noise
+                    .iter()
+                    .zip(&self.logits[..count])
+                    .map(|(gumbel, logit)| scale * gumbel + logit),
             );
         }
         self.schedule =
@@ -316,10 +319,10 @@ impl Tree {
 
     /// `slot` 의 수를 둔 국면을 더하고 그 번호를 돌려준다.
     fn add_child(&mut self, rules: &Rules, played: &Played, node: usize, slot: usize) -> usize {
-        let parent_start = node * self.squares;
+        let parent_start = node * self.cells;
         self.board.clear();
-        self.board.extend_from_slice(&self.boards[parent_start..parent_start + self.squares]);
-        rules.apply(&mut self.board, self.moves[slot]);
+        self.board.extend_from_slice(&self.boards[parent_start..parent_start + self.cells]);
+        rules.apply(&mut self.board, self.nodes[node].side, self.moves[slot]);
         let side = opponent(self.nodes[node].side);
         let ply = self.nodes[node].ply + 1;
         let hash = board_hash(&self.board, side);
@@ -354,10 +357,10 @@ impl Tree {
         // 루트는 대국의 마지막 국면이라 대국 쪽에서 본다.
         while ancestor != 0 {
             let seen = &self.nodes[ancestor];
-            let start = ancestor * self.squares;
+            let start = ancestor * self.cells;
             if seen.hash == hash
                 && seen.side == side
-                && self.boards[start..start + self.squares] == self.board[..]
+                && self.boards[start..start + self.cells] == self.board[..]
             {
                 return seen.earlier_occurrences + 1;
             }

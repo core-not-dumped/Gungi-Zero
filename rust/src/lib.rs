@@ -15,7 +15,7 @@ use pyo3::types::PyBytes;
 use gumbel::{GumbelSettings, Played};
 use rules::{Move, Ray, Side, Source, Tower, Variant};
 
-/// 지나온 국면 하나: 칸마다의 탑, 차례(선수 0, 후수 1), `ply`.
+/// 지나온 국면 하나: 칸마다의 탑 뒤에 손패 칸(있으면 선수, 후수), 차례(선수 0, 후수 1), `ply`.
 type PathNode = (Vec<Tower>, Side, u32);
 
 fn refused(message: String) -> PyErr {
@@ -37,7 +37,8 @@ struct Rules(Arc<rules::Rules>);
 impl Rules {
     #[new]
     #[pyo3(signature = (
-        *, width, height, max_tier, move_limit, repetition_limit, movement, marshal, plane_tiers
+        *, width, height, max_tier, move_limit, repetition_limit, movement, marshal, plane_tiers,
+        hand_kinds, hand_counts
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -49,6 +50,8 @@ impl Rules {
         movement: Vec<Vec<(i32, i32, Option<u32>)>>,
         marshal: usize,
         plane_tiers: usize,
+        hand_kinds: Vec<usize>,
+        hand_counts: Vec<u32>,
     ) -> PyResult<Rules> {
         let rays = |rays: Vec<(i32, i32, Option<u32>)>| {
             rays.into_iter()
@@ -64,11 +67,14 @@ impl Rules {
             movement: movement.into_iter().map(rays).collect(),
             marshal,
             plane_tiers,
+            hand_kinds,
+            hand_counts,
         };
         rules::Rules::new(&variant).map(|rules| Rules(Arc::new(rules))).map_err(refused)
     }
 
     /// `path` 의 마지막 국면: (앞선 출현 횟수, (이긴 쪽, 사유), 합법수). 비교 테스트가 쓴다.
+    /// 합법수의 출발은 판의 칸 번호이고, 손패의 놓기는 `칸 수 + 손패 종류의 번호`다.
     #[allow(clippy::type_complexity)]
     fn evaluate(
         &self,
@@ -81,7 +87,13 @@ impl Rules {
         let ending = self.0.evaluate(board, node.side, node.ply, earlier, &mut moves);
         let moves = moves
             .into_iter()
-            .map(|Move { source: Source::Square(source), target, stack }| (source, target, stack))
+            .map(|Move { source, target, stack }| {
+                let source = match source {
+                    Source::Square(square) => square,
+                    Source::Hand(index) => self.0.squares as u16 + index as u16,
+                };
+                (source, target, stack)
+            })
             .collect();
         Ok((earlier, ending.map(|ending| (ending.winner, ending.reason as usize)), moves))
     }
@@ -95,40 +107,56 @@ impl Rules {
         Ok(to_bytes(py, &tensor))
     }
 
-    /// 합법수를 둔 판. 합법수인지 보지 않는다. 비교 테스트가 쓴다.
-    fn apply(&self, board: Vec<Tower>, played: (u16, u16, bool)) -> PyResult<Vec<Tower>> {
+    /// `side` 가 둔 합법수의 판. 합법수인지 보지 않는다. 비교 테스트가 쓴다. 출발은 `evaluate` 와
+    /// 같은 번호다.
+    fn apply(
+        &self,
+        board: Vec<Tower>,
+        side: Side,
+        played: (u16, u16, bool),
+    ) -> PyResult<Vec<Tower>> {
         let (source, target, stack) = played;
         let squares = self.0.squares;
-        if board.len() != squares || source as usize >= squares || target as usize >= squares {
+        self.0.check_cells(&board).map_err(refused)?;
+        let from = source as usize;
+        if side > 1 || target as usize >= squares || from >= squares + self.0.hand_kinds.len() {
             return Err(refused("판 밖의 칸이다".into()));
         }
-        if board[source as usize] == 0 {
-            return Err(refused("출발 칸이 비어 있다".into()));
-        }
+        let source = if from < squares {
+            if board[from] == 0 {
+                return Err(refused("출발 칸이 비어 있다".into()));
+            }
+            Source::Square(source)
+        } else {
+            let index = from - squares;
+            if self.0.hand_left(board[squares + side as usize], index) == 0 {
+                return Err(refused("손패에 없는 말이다".into()));
+            }
+            Source::Hand(index as u8)
+        };
         let mut board = board;
-        self.0.apply(&mut board, Move { source: Source::Square(source), target, stack });
+        self.0.apply(&mut board, side, Move { source, target, stack });
         Ok(board)
     }
 }
 
 impl Rules {
     fn check(&self, path: &[PathNode]) -> PyResult<()> {
-        let squares = self.0.squares;
         if path.is_empty() {
             return Err(refused("국면이 하나도 없다".into()));
         }
-        if path.iter().any(|(board, side, _)| board.len() != squares || *side > 1) {
+        if path.iter().any(|(board, side, _)| board.len() != self.0.cells || *side > 1) {
             return Err(refused("판의 칸 수나 차례가 맞지 않는다".into()));
         }
-        if path.iter().flat_map(|(board, _, _)| board).any(|&tower| !self.0.holds(tower)) {
-            return Err(refused("탑에 모르는 말이 있거나 최대 단을 넘는다".into()));
+        for (board, _, _) in path {
+            self.0.check_cells(board).map_err(refused)?;
         }
         Ok(())
     }
 
     fn played(&self, path: &[PathNode]) -> PyResult<Played> {
         self.check(path)?;
-        let mut played = Played::new(self.0.squares);
+        let mut played = Played::new(self.0.cells);
         for (board, side, ply) in path {
             played.push(board, *side, *ply);
         }
@@ -218,7 +246,8 @@ impl Player {
             .as_mut_slice(py)
             .ok_or_else(|| refused("쓸 수 있고 이어진 float32 배열이어야 한다".into()))?;
         // SAFETY: GIL 을 쥔 동안 이 배열을 보는 다른 코드는 없다.
-        let out = unsafe { std::slice::from_raw_parts_mut(cells.as_ptr() as *mut f32, cells.len()) };
+        let out =
+            unsafe { std::slice::from_raw_parts_mut(cells.as_ptr() as *mut f32, cells.len()) };
         self.player.batch(out).map_err(refused)
     }
 
