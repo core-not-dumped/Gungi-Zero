@@ -1,8 +1,8 @@
-"""학습 방법 M1~M7 과 M9·M10·M12. 학습 루프와 한 세대의 학습(`train_steps`)에서 보이는 것만 본다."""
+"""학습 방법 M1~M7. 학습 루프와 한 세대의 학습(`train_steps`)에서 보이는 것만 본다."""
 
 import math
 import random
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, ClassVar
@@ -20,7 +20,7 @@ from ai.training import TrainingConfig, seed_everything, surprise_weights, train
 from ai.weight_average import WeightAverage
 from games.tictactoe import TicTacToe
 from scripts.shared.hyperparameters import GUMBEL, TICTACTOE_SELF_PLAY
-from tests.stub_networks import Everything, PerBoardModule
+from tests.stub_networks import PerBoardModule
 
 
 def small_config(**changes: Any) -> TrainingConfig:
@@ -73,7 +73,6 @@ def sample(policy: tuple[float, float, float] = (0.5, 0.5, 0.0), **extras: Any) 
         np.array([True, True, False]),
         np.array(policy, dtype=np.float32),
         extras.pop("value", 1.0),
-        extras.pop("move_number", 0),
         **extras,
     )
 
@@ -187,7 +186,6 @@ def run(
     generations: int = 1,
     resume: bool = False,
     start_position: Callable[[random.Random], Any] | None = None,
-    excluded_starts: Collection[Any] = (),
 ) -> MemoryLogger:
     """틱택토를 학습한다. 신경망을 주지 않으면 설정에 맞는 작은 ResNet 이다."""
     game = TicTacToe()
@@ -208,7 +206,6 @@ def run(
         seed=0,
         resume=resume,
         start_position=start_position,
-        excluded_starts=excluded_starts,
     )
     return logger
 
@@ -426,7 +423,6 @@ def test_every_step_moves_the_average_including_the_batch_norm() -> None:
             np.ones(9, dtype=bool),
             np.full(9, 1 / 9, dtype=np.float32),
             1.0,
-            0,
         )
         for _ in range(8)
     ]
@@ -549,116 +545,6 @@ def test_the_workers_play_with_the_average_too(tmp_path: Path) -> None:
     assert same(raw_weights(tmp_path / "1"), raw_weights(tmp_path / "2"))
 
 
-# --- M9·M10·M12: 자가 대국 ------------------------------------------------------------------------
-
-
-def test_each_generation_searches_as_often_as_its_number_says(tmp_path: Path) -> None:
-    self_play = SelfPlayConfig(
-        50, gumbel=GUMBEL, simulations_generations=2, simulations_start=2, simulations_end=6
-    )
-    config = small_config(self_play=self_play, checkpoint_every=2)
-    two_workers = run(tmp_path / "two", replace(config, self_play_workers=2), generations=4)
-
-    whole = run(tmp_path / "whole", config, generations=4)
-    run(tmp_path / "resumed", config, generations=2)
-    rest = run(tmp_path / "resumed", config, generations=4, resume=True)
-
-    used = [metrics["self_play/simulations_mean"] for _, metrics in whole.records]
-    assert used == [2, 4, 6, 6]
-    assert [metrics["self_play/simulations_mean"] for _, metrics in two_workers.records] == used
-    assert [metrics["self_play/simulations_mean"] for _, metrics in rest.records] == [6, 6]
-
-
-def split_config(fraction: float) -> TrainingConfig:
-    self_play = SelfPlayConfig(
-        50,
-        gumbel=GUMBEL,
-        full_search_fraction=fraction,
-        full_simulations=10,
-        fast_simulations=2,
-    )
-    return small_config(self_play=self_play, episodes_per_generation=10)
-
-
-def test_the_mean_of_the_split_searches_is_logged(tmp_path: Path) -> None:
-    logger = run(tmp_path, split_config(0.5))
-
-    [(_, metrics)] = logger.records
-    moves = round(metrics["self_play/length_mean"] * 10)
-    full = metrics["replay_buffer/samples"]
-    assert 0 < full < moves
-    assert metrics["self_play/simulations_mean"] == pytest.approx(2 + 8 * full / moves)
-
-
-def test_a_generation_without_samples_is_an_error(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="학습 샘플이 하나도 없다"):
-        run(tmp_path, split_config(1e-12))
-
-
-REGRET = small_config(
-    self_play=SelfPlayConfig(8, gumbel=GUMBEL),
-    episodes_per_generation=8,
-    regret_start_fraction=0.5,
-    regret_buffer_size=12,
-)
-
-
-def test_games_start_from_the_wrong_positions_once_there_are_some(tmp_path: Path) -> None:
-    logger = run(tmp_path, REGRET, generations=4)
-
-    starts = [metrics["regret_buffer/starts"] for _, metrics in logger.records]
-    assert starts[0] == 0
-    assert 0 < sum(starts) < 24
-    assert all(0 <= count <= 8 for count in starts)
-    sizes = [metrics["regret_buffer/positions"] for _, metrics in logger.records]
-    assert 0 < sizes[0] <= 8
-    assert sizes[-1] <= 12
-    assert all(0 <= metrics["regret_buffer/regret_mean"] <= 4 for _, metrics in logger.records)
-
-
-def test_without_the_method_nothing_about_the_buffer_is_logged(tmp_path: Path) -> None:
-    logger = run(tmp_path, replace(REGRET, regret_start_fraction=0.0))
-
-    [(_, metrics)] = logger.records
-    assert not [name for name in metrics if name.startswith("regret_buffer/")]
-
-
-def test_excluded_positions_never_enter_the_buffer(tmp_path: Path) -> None:
-    logger = run(tmp_path, REGRET, generations=3, excluded_starts=Everything())
-
-    for _, metrics in logger.records:
-        assert metrics["regret_buffer/starts"] == 0
-        assert metrics["regret_buffer/positions"] == 0
-
-
-def test_the_buffer_does_not_depend_on_the_number_of_workers(tmp_path: Path) -> None:
-    records = []
-    for workers in (1, 2):
-        logger = run(
-            tmp_path / str(workers),
-            replace(REGRET, self_play_workers=workers),
-            network=PerBoardModule(9),
-            generations=3,
-        )
-        records.append(logger.records)
-
-    assert records[0] == records[1]
-    assert same(weights(tmp_path / "1", 3), weights(tmp_path / "2", 3))
-
-
-def test_the_buffer_is_empty_again_after_a_resume(tmp_path: Path) -> None:
-    run(tmp_path, REGRET, generations=2)
-    logger = run(tmp_path, REGRET, generations=3, resume=True)
-
-    [(step, metrics)] = logger.records
-    assert (step, metrics["regret_buffer/starts"]) == (3, 0)
-
-
-def test_the_regret_needs_the_gumbel_search() -> None:
-    with pytest.raises(ValueError, match="Gumbel"):
-        small_config(self_play=TICTACTOE_SELF_PLAY, regret_start_fraction=0.5)
-
-
 # --- 설정과 신경망 -------------------------------------------------------------------------------
 
 
@@ -679,13 +565,6 @@ def test_the_regret_needs_the_gumbel_search() -> None:
         {"learning_rate_final_fraction": 1.1},
         {"weight_average_decay": 1.0},
         {"weight_average_decay": -0.1},
-        {"regret_start_fraction": -0.1},
-        {"regret_start_fraction": 1.1},
-        {"regret_buffer_size": 0},
-        {"regret_temperature": 0.0},
-        {"regret_temperature": math.inf},
-        {"regret_update": -0.1},
-        {"regret_update": 1.1},
     ],
     ids=str,
 )

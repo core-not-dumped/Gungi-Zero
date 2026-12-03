@@ -1,15 +1,6 @@
-"""신경망 자리에 꽂는 시험용 신경망과 시험용 자료."""
-
-from typing import Any
+"""신경망 자리에 꽂는 시험용 신경망."""
 
 import torch
-
-
-class Everything(frozenset[Any]):
-    """무엇이든 들어 있는 집합."""
-
-    def __contains__(self, key: object) -> bool:
-        return True
 
 
 class UniformNetwork:

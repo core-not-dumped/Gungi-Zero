@@ -65,9 +65,6 @@ class SearchResult(Generic[MoveT]):
     # 놀란 정도: 정책 타깃이 루트의 사전 확률과 다른 정도(KL). 0 이상이다. Gumbel 만 계산한다 —
     # PUCT 의 사전 확률에는 루트 노이즈가 섞일 수 있다.
     surprise: float | None = field(default=None, kw_only=True)
-    # 수마다 탐색이 본 가치(Q). `moves` 와 같은 순서이고 둘 차례인 쪽 시점이다. 방문하지 않은 수는
-    # `None` 이다. Gumbel 만 채운다 — 쓰는 곳(틀린 정도)이 Gumbel 자가 대국뿐이다.
-    move_values: tuple[float | None, ...] = field(default=(), kw_only=True)
 
     @property
     def search_value(self) -> float:
@@ -90,10 +87,6 @@ class SearchResult(Generic[MoveT]):
             # 가장 큰 값으로 먼저 나눠 낮은 temperature 에서도 넘치지 않게 한다.
             weights = [(count / most) ** (1 / temperature) for count in self.visits]
         return rng.choices(self.moves, weights=weights)[0]
-
-    def sample_move(self, rng: random.Random) -> MoveT:
-        """탐색이 정한 수가 있어도 방문 수에 비례해 고른다."""
-        return rng.choices(self.moves, weights=self.visits)[0]
 
 
 class Search(Protocol[PositionContraT, MoveT]):

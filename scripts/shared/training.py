@@ -14,7 +14,7 @@ from ai.logger import Logger, MemoryLogger
 from ai.resnet import ResNet
 from ai.training import seed_everything, train
 from scripts.shared.loggers import PrintingLogger
-from scripts.shared.self_play_starts import excluded_board_keys, self_play_start
+from scripts.shared.self_play_starts import self_play_start
 from scripts.shared.setups import GameSetup
 
 CHECKPOINT_ROOT = Path("checkpoints")
@@ -89,8 +89,6 @@ def run(
         seed=seed,
         device=device,
         start_position=start_position,
-        # 많이 틀린 국면의 보관함(M9)에만 쓴다. 시험 시작 판은 뽑는 데 십여 초가 걸린다.
-        excluded_starts=excluded_board_keys(setup) if setup.training.regret_start_fraction else (),
         resume=resume,
         config_hash=config_hash(settings),
         logger_run_id=logger_run_id,

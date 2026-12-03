@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import random
 from collections import Counter, deque
-from collections.abc import Callable, Collection, Hashable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import accumulate
 from pathlib import Path
@@ -30,7 +30,6 @@ from ai.checkpoint import (
 from ai.logger import Logger
 from ai.losses import batch_losses, check_heads
 from ai.network import AuxiliaryHeads
-from ai.regret import RegretBuffer, RegretStarts
 from ai.self_play import SampleExtras, SelfPlayConfig, SelfPlayResult, TrainingSample
 from ai.weight_average import WeightAverage
 from ai.workers import SelfPlayWorkers
@@ -87,14 +86,6 @@ class TrainingConfig:
     # M7: 자가 대국과 체크포인트에 쓰는 가중치 평균이 스텝마다 남기는 비율. 0 이면 평균 내지 않는다.
     # 학습 초반에는 더 빨리 따라간다 (`ai.weight_average`).
     weight_average_decay: float = 0.0
-    # M9: 많이 틀린 국면의 보관함에서 시작하는 자가 대국의 비율. 0 이면 끈다. Gumbel 에만 쓴다.
-    regret_start_fraction: float = 0.0
-    # M9: 보관함에 담는 국면 수.
-    regret_buffer_size: int = 100
-    # M9: 보관함에서 틀린 정도의 `1 / 이 값` 제곱에 비례해 뽑는다.
-    regret_temperature: float = 0.1
-    # M9: 거기서 시작한 대국이 끝나면 새 값에 두는 무게.
-    regret_update: float = 0.5
 
     def __post_init__(self) -> None:
         counts = (
@@ -105,7 +96,6 @@ class TrainingConfig:
             "checkpoint_every",
             "parallel_games",
             "self_play_workers",
-            "regret_buffer_size",
         )
         for name in counts:
             if getattr(self, name) < 1:
@@ -140,18 +130,6 @@ class TrainingConfig:
             raise ValueError(
                 f"weight_average_decay 는 0 이상 1 미만이다: {self.weight_average_decay}"
             )
-        if not 0 <= self.regret_start_fraction <= 1:
-            raise ValueError(
-                f"regret_start_fraction 은 0 과 1 사이다: {self.regret_start_fraction}"
-            )
-        if not 0 < self.regret_temperature < math.inf:
-            raise ValueError(
-                f"regret_temperature 는 0 보다 큰 유한한 값이다: {self.regret_temperature}"
-            )
-        if not 0 <= self.regret_update <= 1:
-            raise ValueError(f"regret_update 는 0 과 1 사이다: {self.regret_update}")
-        if self.regret_start_fraction and self.self_play.gumbel is None:
-            raise ValueError("regret_start_fraction 은 Gumbel 자가 대국에만 쓴다")
 
     @property
     def auxiliary_heads(self) -> AuxiliaryHeads:
@@ -208,7 +186,6 @@ def train(
     seed: int,
     device: torch.device | str = "cpu",
     start_position: Callable[[random.Random], PositionT] | None = None,
-    excluded_starts: Collection[Hashable] = (),
     resume: bool = False,
     config_hash: str = "",
     logger_run_id: str | None = None,
@@ -226,12 +203,8 @@ def train(
     `config.weight_average_decay` 를 켜면 자가 대국과 체크포인트는 가중치 평균을 쓰고, 학습은 평균
     내지 않은 가중치로 잇는다. 둘 다 이어 하기에 남는다.
 
-    `start_position` 은 자가 대국 한 판을 시작할 국면을 고른다. 보관함에서 시작하지 않는 대국마다
-    한 번, 학습의 난수를 받아 부른다. 없으면 초기 국면에서 시작한다.
-    `config.regret_start_fraction` 을 켜면 그 비율의 대국은 많이 틀린 국면의 보관함에서
-    시작한다(`ai.regret`). `board_key` 가 `excluded_starts` 에 있는 국면은 보관함에 넣지 않는다.
-
-    한 세대에 학습 샘플이 하나도 없으면 `ValueError` 다. 크게 탐색한 수가 없으면 그렇게 된다(M12).
+    `start_position` 은 자가 대국 한 판을 시작할 국면을 고른다. 대국마다 한 번, 학습의 난수를
+    받아 부른다. 없으면 모든 대국이 초기 국면에서 시작한다.
 
     체크포인트를 남길 때마다 같은 폴더의 `resume.pt`(`ai.checkpoint.ResumeState`)에 그 세대,
     optimizer, 학습 루프 난수, `config_hash`(부르는 쪽이 정한 설정의 요약), `logger_run_id`, 가중치
@@ -239,9 +212,8 @@ def train(
 
     `resume` 이면 "체크포인트가 있으면 멈춤" 대신 그 세대의 가중치·optimizer·난수에서 이어
     `generations` 세대까지 학습한다. 이을 상태가 없거나, `config_hash` 가 저장한 값과 다르거나, 이미
-    `generations` 세대까지 학습했으면 시작하기 전에 `ResumeError` 다. 리플레이 버퍼와 많이 틀린
-    국면의 보관함은 저장하지 않아 비운 채 다시 채운다 — 이어 한 학습은 끊기지 않은 학습과 가중치가
-    다를 수 있다.
+    `generations` 세대까지 학습했으면 시작하기 전에 `ResumeError` 다. 리플레이 버퍼는 저장하지 않아
+    빈 버퍼에서 다시 채운다 — 이어 한 학습은 끊기지 않은 학습과 가중치가 다를 수 있다.
 
     같은 시드, 같은 처음 가중치, 같은 설정은 CPU 에서 같은 세대 가중치를 만든다. `parallel_games` 를
     바꾸면 평가를 묶는 크기가 달라져 부동소수점 끝자리부터 갈릴 수 있다. `self_play_workers` 는
@@ -287,19 +259,13 @@ def train(
     buffer: deque[list[TrainingSample]] = deque(maxlen=config.buffer_generations)
     # 세대마다 학습 샘플을 뽑는 무게. `buffer` 와 같은 순서이고, 고르게 뽑으면 비어 있다.
     buffer_weights: deque[list[float]] = deque(maxlen=config.buffer_generations)
-    regret_starts = _regret_starts(game, config, start_position, excluded_starts)
-    choose_start = start_position if regret_starts is None else regret_starts.choose
 
     with SelfPlayWorkers(game, published, config, device=device) as workers:
         for generation in range(first, generations + 1):
             published.eval()
-            games = draw_games(rng, config.episodes_per_generation, choose_start)
-            results, stats = workers.play(
-                games, simulations=config.self_play.simulations_at(generation)
-            )
+            games = draw_games(rng, config.episodes_per_generation, start_position)
+            results, stats = workers.play(games)
             buffer.append([sample for result in results for sample in result.samples])
-            if not buffer[-1]:
-                raise ValueError(f"{generation}세대에 학습 샘플이 하나도 없다")
             samples = [sample for generation_samples in buffer for sample in generation_samples]
             if config.surprise_fraction:
                 buffer_weights.append(
@@ -324,8 +290,6 @@ def train(
             )
             metrics = _loss_metrics(losses) | _self_play_metrics(results, end_reason)
             metrics["training/learning_rate"] = learning_rate
-            if regret_starts is not None:
-                metrics |= regret_starts.learn(results)
             if config.evaluation_cache:
                 metrics["self_play/remembered_fraction"] = 1 - stats.evaluated / stats.asked
             metrics["replay_buffer/samples"] = len(samples)
@@ -363,33 +327,10 @@ def _resumed_state(checkpoint_dir: Path, config_hash: str, generations: int) -> 
     return state
 
 
-def _regret_starts(
-    game: Game[PositionT, MoveT],
-    config: TrainingConfig,
-    start_position: Callable[[random.Random], PositionT] | None,
-    excluded: Collection[Hashable],
-) -> RegretStarts[PositionT, MoveT] | None:
-    """빈 보관함으로 시작하는 M9 의 시작 규칙. 끄면 `None` 이다."""
-    if not config.regret_start_fraction:
-        return None
-    buffer: RegretBuffer[PositionT] = RegretBuffer(
-        size=config.regret_buffer_size,
-        temperature=config.regret_temperature,
-        update=config.regret_update,
-    )
-    return RegretStarts(
-        game,
-        buffer,
-        fraction=config.regret_start_fraction,
-        otherwise=start_position,
-        excluded=excluded,
-    )
-
-
 def draw_games(
     rng: random.Random,
     count: int,
-    start_position: Callable[[random.Random], PositionT | None] | None,
+    start_position: Callable[[random.Random], PositionT] | None,
 ) -> list[tuple[int, PositionT | None]]:
     """한 세대의 대국 `count` 판의 `(시드, 시작 국면)` 을 대국 순서로 먼저 뽑는다. 함께 두는 판 수와
     작업자 수가 난수의 순서를 바꾸지 않는다. 시작 국면을 고르지 않으면 난수를 쓰지 않는다."""
@@ -404,14 +345,12 @@ def surprise_weights(samples: Sequence[TrainingSample], fraction: float) -> list
     """한 대국의 학습 샘플을 뽑는 무게: `(1 - fraction) + fraction x (놀란 정도 / 그 평균)`.
 
     KataGo 처럼 대국 안에서만 무게를 나눈다. 대국마다 평균이 1 이라 대국끼리는 샘플 수에 비례해
-    뽑힌다. 놀란 정도가 모두 0 이면 모두 1 이고, 샘플이 없는 대국(M12)은 비어 있다.
+    뽑힌다. 놀란 정도가 모두 0 이면 모두 1 이다.
     """
     surprises: list[float] = []
     for sample in samples:
         assert sample.surprise is not None
         surprises.append(sample.surprise)
-    if not surprises:
-        return []
     mean = sum(surprises) / len(surprises)
     if not mean:
         return [1.0] * len(surprises)
@@ -466,14 +405,12 @@ def _loss_metrics(losses: Sequence[dict[str, float]]) -> dict[str, float]:
 def _self_play_metrics(
     results: Sequence[SelfPlayResult[Any, Any]], end_reason: Callable[[Any], str]
 ) -> dict[str, float]:
-    """한 세대의 대국 길이, 수마다의 평균 탐색 횟수, 결과 분포(판 수), 종료 사유(판 수). 없던 종료
-    사유는 빠진다."""
+    """한 세대의 대국 길이, 결과 분포(판 수), 종료 사유(판 수). 없던 종료 사유는 빠진다."""
     lengths = [len(result.episode.moves) for result in results]
     metrics: dict[str, float] = {
         "self_play/length_mean": sum(lengths) / len(lengths),
         "self_play/length_min": min(lengths),
         "self_play/length_max": max(lengths),
-        "self_play/simulations_mean": sum(result.simulations for result in results) / sum(lengths),
     }
     outcomes = Counter(result.episode.outcome for result in results)
     for outcome in Outcome:

@@ -1,15 +1,13 @@
 """자가 대국의 작업자 프로세스. 작업자 수가 대국과 학습 샘플을 바꾸지 않는지 본다 (ADR-0008)."""
 
 import multiprocessing
-import random
 from dataclasses import replace
 
 import pytest
 import torch
 
-from ai.regret import RegretBuffer, RegretStarts
 from ai.self_play import SelfPlayConfig
-from ai.training import TrainingConfig, draw_games
+from ai.training import TrainingConfig
 from ai.workers import SelfPlayWorkers
 from games.mini_gungi import Gungi
 from games.nano_gungi import NANO_GUNGI
@@ -84,85 +82,6 @@ def test_two_workers_leave_the_same_extras_of_the_training_methods() -> None:
     assert all(len(sample.short_values) == 2 for sample in samples)
     assert all(sample.search_value is not None for sample in samples)
     assert all(sample.surprise is not None for sample in samples)
-
-
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"gumbel_exploration_moves": 3},
-        {"full_search_fraction": 0.5, "full_simulations": 8, "fast_simulations": 3},
-        {
-            "gumbel_exploration_moves": 3,
-            "full_search_fraction": 0.5,
-            "full_simulations": 8,
-            "fast_simulations": 3,
-        },
-    ],
-    ids=["M11", "M12", "M11+M12"],
-)
-def test_two_workers_play_the_same_games_with_the_self_play_methods(changes: dict) -> None:
-    network = PerBoardModule(NANO.action_space_size).eval()
-    settings = config(
-        SelfPlayConfig(8, gumbel=GUMBEL, **changes),
-        opponent_policy_weight=0.15,
-        short_value_weight=0.6,
-    )
-    games = nano_games()
-
-    with SelfPlayWorkers(NANO, network, settings) as alone:
-        expected, _ = alone.play(games)
-    with SelfPlayWorkers(NANO, network, replace(settings, self_play_workers=2)) as two:
-        played, _ = two.play(games)
-
-    for one, other in zip(expected, played, strict=True):
-        assert_same(one, other)
-
-
-def test_two_workers_play_the_same_games_from_the_wrong_positions() -> None:
-    """보관함의 국면은 지나온 길을 담은 채 작업자로 간다. 두 세대의 대국과 샘플을 비교한다."""
-    network = PerBoardModule(NANO.action_space_size).eval()
-    settings = config(SelfPlayConfig(8, gumbel=GUMBEL))
-    played = []
-    for workers in (1, 2):
-        starts = RegretStarts(
-            NANO,
-            RegretBuffer(size=5, temperature=0.1, update=0.5),
-            fraction=1.0,
-            otherwise=None,
-        )
-        rng = random.Random(0)
-        with SelfPlayWorkers(
-            NANO, network, replace(settings, self_play_workers=workers)
-        ) as playing:
-            for _ in range(2):
-                games = draw_games(rng, 6, starts.choose)
-                results, _ = playing.play(games)
-                starts.learn(results)
-                played.append(results)
-            # 둘째 세대는 모두 보관함의 국면에서 시작했고, 초기 국면이 아닌 것이 있다.
-            assert all(start is not None for _, start in games)
-            assert any(start != NANO.initial_position() for _, start in games)
-
-    for expected, other in ((played[0], played[2]), (played[1], played[3])):
-        for one, two in zip(expected, other, strict=True):
-            assert_same(one, two)
-
-
-def test_the_workers_search_as_often_as_each_generation_says() -> None:
-    network = PerBoardModule(NANO.action_space_size).eval()
-    settings = config(SelfPlayConfig(8, gumbel=GUMBEL))
-    games = nano_games()
-
-    with (
-        SelfPlayWorkers(NANO, network, settings) as alone,
-        SelfPlayWorkers(NANO, network, replace(settings, self_play_workers=2)) as two,
-    ):
-        for simulations in (2, 5, None):
-            expected, _ = alone.play(games, simulations=simulations)
-            played, _ = two.play(games, simulations=simulations)
-            for one, other in zip(expected, played, strict=True):
-                assert_same(one, other)
-                assert one.simulations == (simulations or 8) * len(one.episode.moves)
 
 
 def test_the_workers_play_with_the_weights_of_each_generation() -> None:
