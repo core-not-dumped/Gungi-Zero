@@ -162,6 +162,10 @@ class RuleEngine:
         """수를 둔 새 국면. 합법수가 아니면 `ValueError` 다."""
         if move not in self.legal_moves(position):
             raise ValueError(f"합법수가 아니다: {move}")
+        return self.play_known_legal(position, move)
+
+    def play_known_legal(self, position: Position, move: Move) -> Position:
+        """합법수인 것을 이미 아는 수를 둔 새 국면. 확인하지 않는다."""
         board = list(position.board)
         *left_behind, mover = board[move.source]
         below = board[move.target]

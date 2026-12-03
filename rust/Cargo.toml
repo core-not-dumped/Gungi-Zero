@@ -1,0 +1,19 @@
+[package]
+name = "gungi-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[lib]
+name = "gungi_rust"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "=0.29.3", features = ["extension-module"] }
+
+# 실수 계산의 순서를 바꾸는 최적화(fast-math)는 Rust 에 없다. CPU 를 골라 빌드하지도 않는다 —
+# 어느 컴퓨터에서나 같은 수를 두게 한다 (ADR-0008).
+[profile.release]
+lto = "fat"
+codegen-units = 1

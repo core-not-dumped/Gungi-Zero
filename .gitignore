@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .hypothesis/
+# Rust 빌드가 남기는 파일
+rust/target/
 # 학습이 남기는 체크포인트
 checkpoints/
 # solve_nano 가 만드는 풀이 파일

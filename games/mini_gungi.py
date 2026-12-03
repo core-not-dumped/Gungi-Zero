@@ -155,6 +155,11 @@ class Gungi:
         self._rotated_actions = (*rotated, *(self._square_pairs + index for index in rotated))
 
     @property
+    def config(self) -> VariantConfig:
+        """변형 설정. `Game` 에는 없다."""
+        return self._config
+
+    @property
     def geometry(self) -> BoardGeometry:
         """판의 좌표. 칸 번호는 `GungiMove` 의 `source`·`target` 과 같다. `Game` 에는 없다."""
         return self._geometry
@@ -277,6 +282,11 @@ class Gungi:
 
     def apply_move(self, position: GungiPosition, move: GungiMove) -> GungiPosition:
         return GungiPosition(self._engine.apply_move(position.engine_position, move))
+
+    def play_known_legal(self, position: GungiPosition, move: GungiMove) -> GungiPosition:
+        """`apply_move` 와 같고 합법수인지 확인하지 않는다. 다른 곳에서 확인한 수에만 쓰며
+        `Game` 에는 없다."""
+        return GungiPosition(self._engine.play_known_legal(position.engine_position, move))
 
     def outcome(self, position: GungiPosition) -> Outcome | None:
         return _outcome(self._engine.result(position.engine_position))

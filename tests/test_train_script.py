@@ -339,3 +339,19 @@ def test_the_command_refuses_a_wrong_method_value(
     with pytest.raises(SystemExit):
         main(["--checkpoint-dir", str(tmp_path), *options])
     assert not list(tmp_path.iterdir())
+
+
+def test_the_command_refuses_the_rust_engine_where_it_cannot_play(tmp_path: Path) -> None:
+    for options in (["--game", "nano-gungi"], ["--game", "tictactoe", "--method", "gumbel"]):
+        with pytest.raises(SystemExit):
+            main(["--checkpoint-dir", str(tmp_path), *options, "--self-play-engine", "rust"])
+    assert not list(tmp_path.iterdir())
+
+
+def test_the_engine_is_part_of_the_resume_settings_but_not_the_default() -> None:
+    def summary(**training) -> str:
+        return config_hash({"training": {"batch_size": 4, **training}})
+
+    # 엔진을 고르기 전에 저장한 학습도 기본(Python)으로 이을 수 있다.
+    assert summary(self_play_engine="python") == summary()
+    assert summary(self_play_engine="rust") != summary()

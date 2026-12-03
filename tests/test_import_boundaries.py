@@ -373,3 +373,34 @@ def test_commands_do_not_import_each_other() -> None:
 )
 def test_a_command_importing_another_is_caught(source: str, reached: set[str]) -> None:
     assert command_imports(source) == reached
+
+
+def direct_importers(root: Path, package: str) -> set[str]:
+    """`package` 를 직접 import 하는 모듈이 든 최상위 패키지들. 자기 자신은 뺀다."""
+    files = source_files(root)
+    importers = {name for name in files if package in set(imported_names(name, files))}
+    return {name.partition(".")[0] for name in importers} - {package}
+
+
+def test_the_rust_package_is_used_only_by_the_commands_and_the_tests() -> None:
+    """`ai/` 는 자가 대국을 두는 쪽을 주입받고, 컴파일한 모듈은 `native/` 만 안다 (ADR-0012)."""
+    assert direct_importers(REPO_ROOT, "native") <= {"scripts", "tests"}
+    assert direct_importers(REPO_ROOT, "gungi_rust") <= {"native", "tests"}
+    # 아무것도 읽지 않아 통과하는 것이 아니다.
+    assert direct_importers(REPO_ROOT, "native") >= {"scripts"}
+    assert direct_importers(REPO_ROOT, "gungi_rust") >= {"native"}
+
+
+@pytest.mark.parametrize("package", ["native", "gungi_rust"])
+def test_another_package_importing_the_rust_package_is_caught(tmp_path: Path, package: str) -> None:
+    root = plant(tmp_path, {"ai/workers.py": f"def f():\n    import {package}"})
+    assert direct_importers(root, package) == {"ai"}
+
+
+def test_the_rust_package_knows_only_the_games_the_ai_and_the_engine() -> None:
+    files = source_files(REPO_ROOT)
+    modules = [name for name in files if name.partition(".")[0] == "native"]
+    assert "native.self_play" in modules
+    reached = {name.partition(".")[0] for m in modules for name in imported_names(m, files)}
+    ours = reached & {name.partition(".")[0] for name in files}
+    assert ours <= {"native", "ai", "games", "engine"}

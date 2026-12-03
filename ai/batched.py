@@ -45,7 +45,7 @@ class EvaluationCache:
     def __init__(self, capacity: int) -> None:
         if capacity < 1:
             raise ValueError(f"기억하는 판 수는 1 이상이다: {capacity}")
-        self._capacity = capacity
+        self.capacity = capacity
         self._answers: OrderedDict[bytes, tuple[npt.NDArray[np.float32], float]] = OrderedDict()
         # 물은 횟수와, 그중 신경망이 실제로 평가한 판 수.
         self.asked = 0
@@ -61,7 +61,7 @@ class EvaluationCache:
     def remember(self, key: bytes, answer: tuple[npt.NDArray[np.float32], float]) -> None:
         self.evaluated += 1
         self._answers[key] = answer
-        if len(self._answers) > self._capacity:
+        if len(self._answers) > self.capacity:
             self._answers.popitem(last=False)
 
 

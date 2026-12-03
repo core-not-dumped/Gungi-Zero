@@ -13,6 +13,7 @@ from typing import Any
 from ai.logger import Logger, MemoryLogger
 from ai.resnet import ResNet
 from ai.training import seed_everything, train
+from scripts.shared.engines import self_player
 from scripts.shared.loggers import PrintingLogger
 from scripts.shared.self_play_starts import self_play_start
 from scripts.shared.setups import GameSetup
@@ -37,6 +38,10 @@ RESUME_HELP = (
 def config_hash(settings: Mapping[str, Any]) -> str:
     """학습 설정의 요약. 이어 할 때 달라도 되는 값(`_RESUMABLE_CHANGES`)은 넣지 않는다."""
     kept = {key: value for key, value in settings.items() if key not in _RESUMABLE_CHANGES}
+    training = kept.get("training")
+    # 기본(Python)은 적지 않는다. 엔진을 고르기 전의 `resume.pt` 를 계속 이을 수 있게 한다.
+    if isinstance(training, Mapping) and training.get("self_play_engine") == "python":
+        kept["training"] = {k: v for k, v in training.items() if k != "self_play_engine"}
     text = json.dumps(kept, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -57,6 +62,7 @@ def run(
     `resume` 이면 `checkpoint_dir` 의 마지막 저장 세대부터 잇는다 (`ai.training.train`).
     `logger_run_id` 는 다음에 이을 때 같은 기록(wandb run)에 쓰도록 `resume.pt` 에 남긴다.
     """
+    player = self_player(setup.game, setup.training)
     settings = {
         "game": setup.name,
         "seed": seed,
@@ -92,6 +98,7 @@ def run(
         resume=resume,
         config_hash=config_hash(settings),
         logger_run_id=logger_run_id,
+        player=player,
     )
     return network
 
