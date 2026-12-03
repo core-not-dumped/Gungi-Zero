@@ -93,12 +93,15 @@ fixture 마다 **빠진 수**와 **있으면 안 되는 수**를 찾는다. 지�
 `.scratch/middle-gungi/issues/01-rules-and-two-player-screen.md` 의 `## Comments` 에 fixture 이름과
 함께 적는다.
 
-## 검토 질문
+## 정한 것 (소유자, 2026-12-03)
 
-1. **놓아 쌓기.** 손패를 내 말 위에 바로 놓아도 되는지 (`drop-onto-my-piece`). 공식 Q&A 에는 상급
-   규칙으로만 나온다. 지금은 허용한다.
-2. **맨 앞줄.** 帥 만 앞으로 나가도 그 줄까지 놓을 수 있다 (`marshal-alone-in-front`). 적 말을 깔고
-   선 내 말의 줄도 센다 (`tower-on-an-enemy-counts`). 이 해석이 맞는지.
+근거와 출처는 `.scratch/middle-gungi/spec.md` 의 "놓기의 근거" 에 있다.
+
+1. **놓아 쌓기.** 손패를 내 말 위에 바로 놓아도 된다 (`drop-onto-my-piece`). 공식 Q&A 는 상급 규칙의
+   질문에 맨 위가 내 말이면 된다고 답하고, 패미통의 입문편 체험기도 된다고 적는다.
+2. **맨 앞줄.** 맨 위에 있는 내 말이 기준이고 깔린 내 말은 세지 않는다 (공식 Q&A). 적 말을 깔고 선
+   내 말(`tower-on-an-enemy-counts`)과 帥(`marshal-alone-in-front`)도 센다. 帥 는 공식 문장이 없어
+   해석이다.
 """
 
 

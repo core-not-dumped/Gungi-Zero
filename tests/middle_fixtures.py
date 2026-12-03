@@ -352,7 +352,10 @@ RIDER_MOVES = Section(
 DROP_ROWS = Section(
     title="놓을 수 있는 줄",
     rule="맨 위가 내 말인 칸 중 가장 앞줄까지만 놓는다. 帥 와 2단 탑의 맨 위도 센다.",
-    source="공식 Q&A. 帥 와 탑을 세는 것은 에이전트의 해석",
+    source=(
+        "맨 위의 말이 기준이고 깔린 말은 세지 않는 것은 공식 Q&A. 帥 를 세는 것은 거기서 한 해석 "
+        "(소유자 확정, 2026-12-03)"
+    ),
     fixtures=(
         Fixture(
             name="drop-up-to-the-front-row",
@@ -512,7 +515,10 @@ DROP_STACK = Section(
         "내 1단 말 위에 놓으면 2단이 된다. 놓기에는 단수 제약이 없다. 놓아도 판의 말은 사라지지 "
         "않는다."
     ),
-    source=("공식 Q&A 에서는 상급 규칙의 항목. 입문에서도 되는지는 나와 있지 않다 (검토 질문 1)"),
+    source=(
+        "공식 Q&A(상급 규칙의 질문). 입문에서도 되는 것은 패미통의 입문편 체험기 (소유자 확정, "
+        "2026-12-03)"
+    ),
     fixtures=(
         Fixture(
             name="drop-onto-my-piece",
