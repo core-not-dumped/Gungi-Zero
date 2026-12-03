@@ -65,6 +65,10 @@ select = [
     "RUF",
 ]
 
+# 로컬에는 Optuna 의 저장 폴더 `optuna/` 가 있어 우리 코드로 보인다. CI 와 같은 순서가 되게 한다.
+[tool.ruff.lint.isort]
+known-third-party = ["optuna"]
+
 [tool.pyright]
 typeCheckingMode = "basic"
 pythonVersion = "3.11"
