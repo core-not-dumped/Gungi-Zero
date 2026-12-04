@@ -20,6 +20,7 @@ from games.mini_gungi import Gungi, GungiDrop, GungiMove, PieceType
 from scripts.play import OPPONENT_NAME, VARIANTS, random_opponent
 from ui.app import (
     FONT_NAMES,
+    HOPELESS_TEXT,
     OPPONENT_DELAY_MS,
     PANEL_LEFT,
     WINDOW_SIZE,
@@ -480,6 +481,53 @@ def test_releasing_off_the_button_cancels_it() -> None:
 
     assert app.session is None
     assert not any(button.pressed for button in app.buttons())
+
+
+def test_a_lost_position_says_so_instead_of_recommending_a_move(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    written: list[str] = []
+    write = App._write
+
+    def spy(self: App, surface: Any, text: str, *args: Any, **anchor: Any) -> None:
+        written.append(text)
+        write(self, surface, text, *args, **anchor)
+
+    monkeypatch.setattr(App, "_write", spy)
+
+    def lost(position) -> Iterator[tuple[list, float]]:
+        yield [], -1.0
+
+    app = App(
+        VARIANTS,
+        OPPONENT_NAME,
+        random_opponent,
+        advisors={VARIANTS[0][0]: lost},
+        background=Immediately(),
+    )
+    press(app, "대국 시작")
+    # 추천수를 켜지 않았으면 보이지 않는다.
+    assert not app.hopeless
+    draw(app)
+    assert HOPELESS_TEXT not in written
+
+    press(app, "AI 추천수")
+    assert app.advice == ()
+    assert app.hopeless
+    draw(app)
+    assert HOPELESS_TEXT in written
+
+    press(app, "AI 추천수")
+    assert not app.hopeless
+
+
+def test_a_position_with_advice_is_not_lost() -> None:
+    app = advised_app()
+    press(app, "대국 시작")
+    press(app, "AI 추천수")
+
+    assert app.advice != ()
+    assert not app.hopeless
 
 
 def test_ai_advice_is_offered_between_two_people_and_in_puzzles() -> None:

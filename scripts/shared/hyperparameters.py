@@ -189,6 +189,11 @@ LEVEL_OPPONENTS = (1, 5)
 # 간격에서 멈춘다(소유자 요청, 2026-12-02).
 ADVICE_SIMULATIONS = 1600
 ADVICE_EVERY = 20
+# 추천하기 전에, 둔 뒤 상대가 이 수 안에 강제로 이기는 수를 추천에서 뺀다. 모두 그런 수면 바로 다음
+# 수에 지는 수만 뺀다. 화면에 보이는 개수만큼 안전한 수를 찾으면 그만 확인한다. 1600번
+# 탐색이 이런 수를 1순위로 추천한 적이 있다(소유자가 발견, 2026-12-03).
+ADVICE_FORCED_DEPTH = 3
+ADVICE_SAFE_MOVES = 3
 
 NANO_GUNGI_NETWORK = ResNetConfig(blocks=4, channels=64)
 # 자가 대국과 학습의 값은 Optuna study `nano-optuna`(`scripts.optimize`, 계산량 4M, 학습 시드 0)의

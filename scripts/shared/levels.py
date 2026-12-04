@@ -18,9 +18,10 @@ from typing import Any, Literal
 from ai.checkpoint import load_network
 from ai.mcts import MCTS
 from eval.elo import PairScore
+from eval.openings import forced_result
 from eval.perfect import PerfectAI
+from scripts.shared.hyperparameters import ADVICE_FORCED_DEPTH, ADVICE_SAFE_MOVES
 from scripts.shared.players import (
-    checkpoint_player,
     checkpoint_search,
     runner_up_player,
 )
@@ -208,13 +209,73 @@ def opponent_factory(
         return lambda game, seed: PerfectAI(solution, seed).choose
     path = Path(level.path)
     options = {"simulations": level.simulations, "device": device, "method": level.method}
-    if level.runner_up_probability == 0:
-        player = checkpoint_player(setup, path, **options)
-        return lambda game, seed: player.choose
     search = checkpoint_search(setup, path, **options)
     probability = level.runner_up_probability
     width = {"runner_ups": level.runner_ups, "min_share": level.min_share}
-    return lambda game, seed: runner_up_player(search, probability, seed, **width).choose
+
+    def make(game: Any, seed: int) -> Callable[[Any], Any]:
+        player = runner_up_player(search, probability, seed, **width)
+
+        def choose(position: Any) -> Any:
+            move = player.choose(position)
+            if not _loses_within(game, game.apply_move(position, move), depths=(1,)):
+                return move
+            # 바로 다음 수에 지는 수다. 방문이 많은 수부터 안 지는 수를 찾고, 없으면 그대로 둔다.
+            result = search(position)
+            for _, other in sorted(
+                zip(result.visits, result.moves, strict=True), key=lambda pair: -pair[0]
+            ):
+                if not _loses_within(game, game.apply_move(position, other), depths=(1,)):
+                    return other
+            return move
+
+        return choose
+
+    return make
+
+
+def without_forced_losses(
+    game: Any, position: Any, ranked: Sequence[tuple[Any, float]], known: dict[Any, int]
+) -> list[tuple[Any, float]]:
+    """`ranked`(방문 비율이 큰 수부터의 `(수, 비율)`)에서 곧 강제로 지는 수를 비율 0 으로 맨 뒤에
+    보낸다. 남은 수의 비율은 다시 더해 1 로 맞춘다.
+
+    곧 지는 수는 두면 상대가 `ADVICE_FORCED_DEPTH` 수 안에 강제로 이기는 수다. 모두 그런 수면 바로
+    다음 수에 지는 수만 보낸다. 모든 수가 바로 다음 수에 지면 빈 목록이다.
+
+    앞에서부터 확인해 안전한 수 `ADVICE_SAFE_MOVES` 개를 찾으면 멈춘다. 뒤의 수는 확인하지 않은
+    채로 둔다. `known` 은 이 국면에서 확인한 것(수 → `_loses_within`)이고 이어 쓴다.
+    """
+    safe = 0
+    for move, _ in ranked:
+        if safe == ADVICE_SAFE_MOVES:
+            break
+        if move not in known:
+            known[move] = _loses_within(game, game.apply_move(position, move))
+        safe += not known[move]
+    lost = {move for move, _ in ranked if known.get(move)}
+    if not lost:
+        return list(ranked)
+    if len(lost) == len(ranked):
+        lost = {move for move, _ in ranked if known[move] == 1}
+        if len(lost) == len(ranked):
+            return []
+    kept = [(move, share) for move, share in ranked if move not in lost]
+    total = sum(share for _, share in kept)
+    # 남은 수를 하나도 방문하지 않았으면 고르게 나눈다.
+    shares = [share / total if total else 1 / len(kept) for _, share in kept]
+    return [(move, share) for (move, _), share in zip(kept, shares, strict=True)] + [
+        (move, 0.0) for move, _ in ranked if move in lost
+    ]
+
+
+def _loses_within(game: Any, after: Any, depths: Sequence[int] = (1, ADVICE_FORCED_DEPTH)) -> int:
+    """둔 뒤의 국면 `after` 에서 상대가 강제로 이기는 수의 수: 바로 다음 수면 1, 더 걸리지만
+    `ADVICE_FORCED_DEPTH` 안이면 그 값, 아니면 0. `depths` 로 확인할 깊이를 줄일 수 있다."""
+    for depth in depths:
+        if forced_result(game, after, depth) == 1:
+            return depth
+    return 0
 
 
 def advisor(
@@ -223,7 +284,8 @@ def advisor(
     """대국 화면의 AI 추천수와 형세: 점수가 가장 높은 신경망 단계의 가중치로 `simulations` 번
     PUCT 탐색하며, 트리 하나를 키우는 동안 `every` 번마다 방문 비율이 큰 수부터의
     `(수, 비율)` 과 루트 Q(둘 차례인 쪽 시점)를 낸다 (`ai.mcts.MCTS.search_progress`). 처음에는
-    대충, 갈수록 정확하다. 신경망 단계가 없으면 `None` 이다."""
+    대충, 갈수록 정확하다. 곧 강제로 지는 수는 추천하지 않고, 모든 수가 바로 다음 수에
+    지면 추천수가 빈 목록이다(`without_forced_losses`). 신경망 단계가 없으면 `None` 이다."""
     networks = [level for level in levels.levels if level.kind == "network"]
     if not networks:
         return None
@@ -232,11 +294,13 @@ def advisor(
     search = MCTS(setup.game, network, simulations=simulations, device=device)
 
     def advise(position: Any) -> Iterator[tuple[list[tuple[Any, float]], float]]:
+        known: dict[Any, int] = {}
         for result in search.search_progress(position, every):
             total = sum(result.visits)
             ranked = sorted(
                 zip(result.moves, result.visits, strict=True), key=lambda pair: -pair[1]
             )
-            yield [(move, visits / total) for move, visits in ranked], result.value
+            shares = [(move, visits / total) for move, visits in ranked]
+            yield without_forced_losses(setup.game, position, shares, known), result.value
 
     return advise

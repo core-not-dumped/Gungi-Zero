@@ -26,6 +26,7 @@ from scripts.shared.levels import (
     save_levels,
     stepped_targets,
     with_copied_weights,
+    without_forced_losses,
 )
 from scripts.shared.setups import SETUPS
 
@@ -202,6 +203,39 @@ def test_an_opponent_plays_legal_moves_from_a_saved_checkpoint(tmp_path: Path) -
         position = game.apply_move(position, move)
 
 
+def test_an_opponent_avoids_a_move_that_loses_on_the_next_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import random
+    from types import SimpleNamespace
+
+    from eval.openings import forced_result
+
+    game = SETUPS["mini-gungi"].game
+    rng = random.Random(0)
+    position = game.initial_position()
+    suicide = safe = None
+    for _ in range(2000):
+        moves = game.legal_moves(position)
+        losing = [m for m in moves if forced_result(game, game.apply_move(position, m), 1) == 1]
+        if losing and len(losing) < len(moves):
+            suicide = losing[0]
+            safe = next(m for m in moves if m not in losing)
+            break
+        if game.outcome(position) is not None:
+            position = game.initial_position()
+            continue
+        position = game.apply_move(position, rng.choice(moves))
+    assert suicide is not None
+
+    # 탐색은 자살수를 가장 많이 방문했다고 본다.
+    result = SimpleNamespace(moves=[suicide, safe], visits=[90, 10])
+    monkeypatch.setattr("scripts.shared.levels.checkpoint_search", lambda *a, **k: lambda p: result)
+    choose = opponent_factory(SETUPS["mini-gungi"], Level(100, "network", "x.pt", 2))(game, 0)
+
+    assert choose(position) == safe
+
+
 def test_a_missing_checkpoint_is_reported_when_the_factory_is_built(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         opponent_factory(SETUP, level(100, 2, str(tmp_path / "none.pt")))
@@ -255,7 +289,11 @@ def test_without_a_level_file_the_play_screen_has_no_levels(tmp_path: Path) -> N
     assert level_options(tmp_path / "none") == {}
 
 
-def test_the_advisor_ranks_the_moves_of_the_strongest_network(tmp_path: Path) -> None:
+def test_the_advisor_ranks_the_moves_of_the_strongest_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 탐색의 비율만 본다. 곧 지는 수를 빼는 것은 아래에서 따로 본다.
+    monkeypatch.setattr(levels_module, "forced_result", lambda game, position, depth: 0)
     game = SETUP.game
     torch.manual_seed(0)
     network = ResNet(game.tensor_shape, game.action_space_size, SETUP.network)
@@ -288,3 +326,131 @@ def test_without_a_network_level_there_is_no_advisor() -> None:
     levels = LevelSet("nano-gungi", (Level(400, "perfect", "s.pickle"),))
 
     assert advisor(SETUP, levels, simulations=8, every=4) is None
+
+
+# --- 곧 강제로 지는 수를 추천하지 않기 -----------------------------------------------------------
+
+MINI = SETUPS["mini-gungi"].game
+# 소유자가 발견한 판 (2026-12-03). `c4-b4^` 를 두면 ▲ 가 `b2-d4^` 로 3수 안에 帥 를 잡는다.
+TRAP = MINI.parse(
+    """     a       b       c       d       e
+ 5   .      ▽槍     ▽帥      .       .
+ 4   .      ▽兵   ▽大/▽兵   ▽兵      .
+ 3   .       .       .       .       .
+ 2   .    ▲大/▲兵 ▲槍/▲兵   ▲兵      .
+ 1   .       .      ▲帥      .       .
+차례: ▽   ply: 3
+"""
+)
+
+
+def moves_named(*names: str) -> list:
+    found = {MINI.render_move(move): move for move in MINI.legal_moves(TRAP)}
+    return [found[name] for name in names]
+
+
+def named(ranked: list) -> list[tuple[str, float]]:
+    return [(MINI.render_move(move), share) for move, share in ranked]
+
+
+def test_a_move_that_loses_by_force_is_not_recommended() -> None:
+    ranked = list(zip(moves_named("c4-b4^", "c4-d4^", "b5-b4^"), (0.6, 0.3, 0.1), strict=True))
+
+    advice = named(without_forced_losses(MINI, TRAP, ranked, {}))
+
+    # 남은 0.3 과 0.1 을 다시 1 로 맞춘다.
+    assert advice == [
+        ("c4-d4^", pytest.approx(0.75)),
+        ("b5-b4^", pytest.approx(0.25)),
+        ("c4-b4^", 0.0),
+    ]
+
+
+def test_safe_moves_are_shown_as_they_are() -> None:
+    ranked = list(zip(moves_named("c4-d4^", "b5-b4^"), (0.7, 0.3), strict=True))
+
+    assert without_forced_losses(MINI, TRAP, ranked, {}) == ranked
+
+
+def test_when_every_move_loses_later_the_advice_stays() -> None:
+    # 셋 다 다음 수가 아니라 3수 안에 진다.
+    ranked = list(zip(moves_named("c4-b4^", "c4-d3", "c4-a2"), (0.5, 0.3, 0.2), strict=True))
+
+    assert named(without_forced_losses(MINI, TRAP, ranked, {})) == [
+        ("c4-b4^", pytest.approx(0.5)),
+        ("c4-d3", pytest.approx(0.3)),
+        ("c4-a2", pytest.approx(0.2)),
+    ]
+
+
+def test_when_every_move_loses_the_ones_that_lose_at_once_are_left_out() -> None:
+    now, later = moves_named("c4-b4^", "c4-d3")
+    known = {now: 1, later: 3}
+
+    advice = named(without_forced_losses(MINI, TRAP, [(now, 0.8), (later, 0.2)], known))
+
+    assert advice == [("c4-d3", 1.0), ("c4-b4^", 0.0)]
+
+
+def test_the_advisor_recommends_nothing_when_the_marshal_cannot_be_saved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(levels_module, "load_network", lambda game, path: PrefersTheTrap())
+    levels = LevelSet("mini-gungi", (Level(100, "network", "a.pt", 8),))
+    # 함정에 빠진 뒤: ▽ 의 어떤 수에도 ▲ 가 다음 수에 帥 를 잡는다.
+    position = TRAP
+    for name in ("c4-b4^", "b2-d4^"):
+        moves = {MINI.render_move(move): move for move in MINI.legal_moves(position)}
+        position = MINI.apply_move(position, moves[name])
+
+    advise = advisor(SETUPS["mini-gungi"], levels, simulations=8, every=4)
+
+    assert advise is not None
+    assert [ranked for ranked, _ in advise(position)] == [[], []]
+
+
+def test_an_unvisited_safe_move_is_shown_instead_of_a_losing_one() -> None:
+    ranked = list(zip(moves_named("c4-b4^", "c4-d4^"), (1.0, 0.0), strict=True))
+
+    assert named(without_forced_losses(MINI, TRAP, ranked, {})) == [
+        ("c4-d4^", 1.0),
+        ("c4-b4^", 0.0),
+    ]
+
+
+def test_the_moves_are_checked_only_until_enough_safe_ones_are_found() -> None:
+    names = ("c4-d4^", "c4-c2", "b5-b4^", "c4-b4^")
+    ranked = list(zip(moves_named(*names), (0.4, 0.3, 0.2, 0.1), strict=True))
+    known: dict = {}
+
+    advice = without_forced_losses(MINI, TRAP, ranked, known)
+
+    # 앞의 셋이 안전해 넷째는 보지 않았다. 화면에는 셋만 보인다.
+    assert len(known) == 3
+    assert advice == ranked
+
+
+class PrefersTheTrap(torch.nn.Module):
+    """지는 수 하나에 모든 정책을 준다. 가치는 늘 0 이다."""
+
+    def forward(self, boards: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        [trap] = moves_named("c4-b4^")
+        index = MINI.to_canonical_action_index(TRAP, MINI.action_index(trap))
+        logits = torch.zeros(len(boards), MINI.action_space_size)
+        logits[:, index] = 20.0
+        return logits, torch.zeros(len(boards))
+
+
+def test_the_advisor_leaves_out_the_losing_move_the_network_prefers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(levels_module, "load_network", lambda game, path: PrefersTheTrap())
+    levels = LevelSet("mini-gungi", (Level(100, "network", "a.pt", 8),))
+
+    advise = advisor(SETUPS["mini-gungi"], levels, simulations=8, every=4)
+
+    assert advise is not None
+    for ranked, _ in advise(TRAP):
+        assert MINI.render_move(ranked[0][0]) != "c4-b4^"
+        assert dict(named(ranked))["c4-b4^"] == 0.0
+        assert sum(share for _, share in ranked) == pytest.approx(1.0)

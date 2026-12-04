@@ -29,7 +29,8 @@ from ui.session import Opponent, PlaySession
 # (게임, 시드) 를 받아 새 대국의 상대를 만든다.
 OpponentFactory = Callable[[Gungi, int], Opponent]
 # 국면의 AI 추천수와 형세를 탐색을 늘려 가며 단계마다 낸다: ((수, 확률)들, 루트 Q). 확률이 큰
-# 수부터이고 루트 Q 는 둘 차례인 쪽 시점의 기대 결과(-1 과 1 사이)다.
+# 수부터이고 루트 Q 는 둘 차례인 쪽 시점의 기대 결과(-1 과 1 사이)다. (수, 확률)들이 비어 있으면
+# 어떤 수를 두어도 바로 다음 수에 진다는 뜻이다.
 Advisor = Callable[[GungiPosition], Iterator[tuple[Sequence[tuple[AnyGungiMove, float]], float]]]
 # 보여 주는 추천수의 수와, 1위가 아니면 보여 주는 최소 확률. 거의 안 본 수는 빼야 읽힌다.
 ADVICE_MOVES = 3
@@ -49,6 +50,8 @@ PANEL_LEFT = 590
 # 2026-12-02). 기보는 `PlaySession.log` 에 남는다.
 ADVICE_TOP = 270
 ADVICE_LINE = 24
+# 추천수 대신 보이는 글: 어떤 수를 두어도 바로 다음 수에 질 때.
+HOPELESS_TEXT = "어떤 수를 두어도 집니다"
 # 패널의 손패. 판에서처럼 ▽ 가 위다. 이름 줄 아래에 남은 말을 하나씩 늘어놓는다.
 HAND_TOPS = {Player.SECOND: 410, Player.FIRST: 510}
 HAND_TITLE = 28
@@ -445,7 +448,22 @@ class App:
     @property
     def advice(self) -> tuple[tuple[AnyGungiMove, float], ...]:
         """지금 국면의 AI 추천수. 켜 두었고 사람 차례일 때만 보이며, 탐색이 단계를 마칠 때마다
-        다듬어진다. 첫 단계가 아직 오지 않았으면 비어 있다."""
+        다듬어진다. 첫 단계가 아직 오지 않았거나 어떤 수를 두어도 지면(`hopeless`) 비어 있다."""
+        evaluation = self._advised()
+        if evaluation is None:
+            return ()
+        ranked = evaluation.ranked
+        shown = ranked[:1] + tuple(pair for pair in ranked[1:] if pair[1] >= ADVICE_MIN_SHARE)
+        return shown[:ADVICE_MOVES]
+
+    @property
+    def hopeless(self) -> bool:
+        """추천수를 보일 때인데, 어떤 수를 두어도 바로 다음 수에 지는지."""
+        evaluation = self._advised()
+        return evaluation is not None and not evaluation.ranked
+
+    def _advised(self) -> _Evaluation | None:
+        """지금 보일 추천수의 결과. 꺼 두었거나, 사람 차례가 아니거나, 아직 오지 않았으면 `None`."""
         session = self.session
         evaluation = self._evaluation
         if (
@@ -456,10 +474,8 @@ class App:
             or evaluation.session is not session
             or evaluation.position != session.position
         ):
-            return ()
-        ranked = evaluation.ranked
-        shown = ranked[:1] + tuple(pair for pair in ranked[1:] if pair[1] >= ADVICE_MIN_SHARE)
-        return shown[:ADVICE_MOVES]
+            return None
+        return evaluation
 
     def _can_ask_advice(self) -> bool:
         session = self.session
@@ -913,6 +929,8 @@ class App:
             line(f"{session.position.ply} 수", top + 64)
         if session.choosing is not None:
             line("잡을까, 쌓을까?", 172, 18)
+        if self.hopeless:
+            line(HOPELESS_TEXT, ADVICE_TOP, 18)
         if self.advice:
             line("AI 추천수", ADVICE_TOP, 18)
             for rank, (move, share) in enumerate(self.advice):
