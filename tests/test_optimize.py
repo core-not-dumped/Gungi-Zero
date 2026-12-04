@@ -808,12 +808,13 @@ def test_a_middle_trial_plays_in_rust_and_needs_a_panel_checkpoint(
     assert "middle" in world["runs"][0].name
 
 
-def test_a_middle_trial_is_scored_once_by_the_last_checkpoint_on_a_smaller_panel(
+def test_a_middle_trial_is_pruned_on_the_cheap_opponents_and_scored_once_at_the_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """미들은 탐색 AI 와의 채점이 학습보다 오래 걸려 (패널 100판에 약 55분, 2026-12-04) 중간 채점과
-    마지막 세 세대 채점을 하지 않는다."""
-    from scripts.shared.panel import PANEL_OPPONENTS
+    """미들도 미니처럼 25·50·75% 에서 값싼 상대(랜덤 AI·탐색 AI)로 채점해 뒤처지면 끊는다. 마지막
+    점수는 전체 패널로 마지막 세대 하나만 채점하고(미니는 마지막 세 세대), 시작 판은 30개다.
+    중간 채점을 뺐다가 다시 넣었다 (ADR-0013 §10)."""
+    from scripts.shared.panel import CHEAP_OPPONENTS, PANEL_OPPONENTS
 
     fake_world(monkeypatch, lambda number, generation: 0)
     asked: list[tuple[int, tuple]] = []
@@ -838,7 +839,11 @@ def test_a_middle_trial_is_scored_once_by_the_last_checkpoint_on_a_smaller_panel
 
     [trial] = load(tmp_path, "middle-optuna").trials
     generations = trial.user_attrs["generations"]
-    assert asked == [(generations, PANEL_OPPONENTS)]
+    _, reports, _ = report_schedule(generations)
+    assert [g for g, names in asked if names == CHEAP_OPPONENTS] == [g for _, g in reports]
+    assert [(g, names) for g, names in asked if names == PANEL_OPPONENTS] == [
+        (generations, PANEL_OPPONENTS)
+    ]
     assert options_seen[0]["openings"] == optimize.MIDDLE_PANEL_OPENINGS == 30
     assert trial.value == 7.0
 

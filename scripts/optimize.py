@@ -51,11 +51,12 @@ study 전체에서 끝낸(완료와 중단) 시도의 수이고, 함께 돌던 �
   정하고 Optuna 를 시작하면 바꾸지 않는다(지문이 study 에 남는다). 탐색 AI 깊이 3 을 뺄지는 측정해
   정한다(스펙). 빼면 `scripts.shared.players.SEARCH_DEPTHS` 와 함께 ADR 에 이유를 적는다.
 - 정책 출력의 모양은 `--policy-head planes|products` 로 정하고 study 에 남겨, 다르면 멈춘다.
-- 채점이 학습보다 오래 걸려(패널 100판에 약 55분, 탐색 AI 깊이 2·3 이 대부분, 2026-12-04) 중간
-  채점과 가지치기는 없고, 마지막 세대 하나만 시작 판 `MIDDLE_PANEL_OPENINGS` 개(상대마다 60판)로
-  채점한다. 채점은 상대별로 프로세스 `--score-workers`(기본 2)개에 나눠 함께 돌고 탐색 AI 의 수는
-  Rust 로 구한다(`--search-engine`, Python 과 같은 수). 터미널은 둘,
-  자가 대국 작업자는 터미널마다 둘이다 (ADR-0013).
+- 채점은 미니처럼 25·50·75% 에서 값싼 상대(랜덤 AI·탐색 AI)로 해 뒤처지면 끊는다(ADR-0013 §10).
+  마지막 점수는 마지막 세대 하나를 시작 판 `MIDDLE_PANEL_OPENINGS` 개(상대마다 60판)로 채점한다.
+  전체 패널은 시작 판 50개에 약 55분이라 줄였다(§8).
+- 채점은 상대별로 프로세스 `--score-workers`(기본 2)개에 나눠 함께 돌고, 탐색 AI 의 수는 Rust 로
+  구한다(`--search-engine`, Python 과 같은 수). 터미널은 둘이고 자가 대국 작업자는 터미널마다
+  둘이다 (ADR-0013 §9).
 """
 
 from __future__ import annotations
@@ -468,8 +469,8 @@ def _mini_objective(
         )
         every, reports, final = report_schedule(generations)
         if args.game == MIDDLE:
-            # 채점이 학습보다 비싸 중간 채점으로 학습을 끊어 아껴 봐야 손해다.
-            reports, final = [], final[-1:]
+            # 마지막 점수는 마지막 세대 하나만 채점한다. 전체 패널은 미니보다 비싸다 (ADR-0013 §8).
+            final = final[-1:]
         if args.policy_head:
             overrides = {**overrides, "policy_head": args.policy_head}
         setup = apply_overrides(SETUPS[args.game], {**overrides, "checkpoint_every": every})
