@@ -45,6 +45,12 @@ impl Played {
         self.nodes.push(PlayedNode { side, ply, earlier_occurrences, hash });
     }
 
+    /// 마지막 국면을 뺀다. 탐색 AI 가 수를 두었다 무르며 쓴다.
+    pub fn pop(&mut self) {
+        self.nodes.pop();
+        self.boards.truncate(self.nodes.len() * self.cells);
+    }
+
     /// 앞의 `count` 국면에서 같은 판이 나온 횟수. 가장 최근의 같은 판에서 이어 센다.
     ///
     /// 말이 줄어든 곳에서 멈추는 지름길을 쓰지 않는다. 손패를 놓는 게임에서는 틀린다 (ADR-0012).

@@ -155,3 +155,11 @@ def test_the_composition_root_offers_the_search_ai_only_without_a_solution() -> 
     for name in ("nano-gungi", "tictactoe"):
         with pytest.raises(ValueError, match="탐색 AI"):
             search_player(SETUPS[name], 1, seed=0)
+
+
+def test_an_unknown_search_engine_is_refused() -> None:
+    from scripts.shared.players import search_player
+    from scripts.shared.setups import SETUPS
+
+    with pytest.raises(ValueError, match="탐색 AI 의 엔진"):
+        search_player(SETUPS["mini-gungi"], 1, seed=0, engine="c++")

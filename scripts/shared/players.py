@@ -11,11 +11,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ai.base import AI
 from ai.checkpoint import load_network
 from ai.gumbel import GumbelSearch
 from ai.mcts import MCTS, MCTSAI, RunnerUpAI, Search, SearchResult
 from ai.network import Network
-from eval.alphabeta import AlphaBetaAI
 from eval.careless import CarelessAI
 from eval.ladder import MemoizedAI
 from games.base import Game
@@ -52,15 +52,28 @@ def search_name(depth: int) -> str:
     return f"search-{depth}"
 
 
-def search_player(setup: GameSetup, depth: int, seed: int) -> AlphaBetaAI[Any, Any]:
+# 탐색 AI 를 계산하는 쪽. 두 엔진은 같은 수를 둔다 (`tests/test_native_alphabeta.py`).
+SEARCH_ENGINES = ("python", "rust")
+
+
+def search_player(
+    setup: GameSetup, depth: int, seed: int, *, engine: str = "python"
+) -> AI[Any, Any]:
     """`depth` 수까지 보는 탐색 AI. 말 가치의 합으로 평가하고 잡기부터 본다. `SEARCH_GAMES` 밖의
-    게임이면 `ValueError` 다."""
+    게임이면 `ValueError` 다. `engine` 이 `"rust"` 이면 컴파일한 모듈로 계산한다(Python 과 같은 수,
+    훨씬 빠르다). 모듈이 없으면 빌드하라는 `RustModuleMissing` 이다."""
     game = setup.game
     if setup.name not in SEARCH_GAMES or not isinstance(game, Gungi):
         raise ValueError(
             f"{setup.name} 에는 탐색 AI 가 없다 (있는 게임: {', '.join(SEARCH_GAMES)})"
         )
-    return gungi_search_ai(game, depth, seed, GAME_PIECE_VALUES[setup.name])
+    if engine == "python":
+        return gungi_search_ai(game, depth, seed, GAME_PIECE_VALUES[setup.name])
+    if engine == "rust":
+        from native.alphabeta import NativeAlphaBetaAI
+
+        return NativeAlphaBetaAI(game, depth, GAME_PIECE_VALUES[setup.name], seed=seed)
+    raise ValueError(f"모르는 탐색 AI 의 엔진이다: {engine!r} (고를 수 있는 것: {SEARCH_ENGINES})")
 
 
 def weak_search_player(

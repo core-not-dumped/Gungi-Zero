@@ -99,6 +99,17 @@ Python 에 원래 있던 오류는 이 비교로 찾지 못한다. 똑같이 옮
 - **빌드 명령은 `scripts/build_rust.py` 하나다.** 설치한 stable 이 `rust-toolchain.toml` 의 버전과 같으면 그것을 써서 같은 것을 두 번 받지 않는다.
 - 비교 테스트(`tests/test_native.py`)에 일부러 넣은 오류 11개(합의 순서, 반복 횟수 2개, min-max, 동점, 잊는 순서, 남는 말, 帥ツケ, 수 제한, 열쇠 2개)를 모두 잡았다.
 
+### 8. 탐색 AI 의 알파베타도 Rust 로 둘 수 있다 (2026-12-04, 7단계 티켓 04)
+
+미들 Optuna 의 채점에서 탐색 AI(`eval/alphabeta.py`)가 가장 오래 걸렸다(상대마다 깊이 2 가 한 판 약 9초, 깊이 3 이 약 12초, 순수 Python). 그래서 `rust/src/alphabeta.rs` 에 같은 negamax 알파베타를 옮겼다(`Rules.best_moves`, Python 쪽은 `native/alphabeta.py` 의 `NativeAlphaBetaAI`). 자가 대국이 아니라 **채점용**이다.
+
+- **나누는 일**: Rust 는 `evaluate`·`apply`·반복 세기(`Played`)를 재사용해 최고 점수의 수들의 번호(`legal_moves` 의 순서)만 구하고, 여럿 중 하나를 시드로 고르는 일은 Python 의 `random.Random` 이 한다. 루트의 수마다 창을 좁히지 않고 정확한 점수를 내므로 최고 점수의 수들은 수 순서와 무관하고 (`eval/alphabeta.py` 의 설명), Rust 의 수 순서(잡기 먼저)는 속도만 바꾼다.
+- **같은 수**: `tests/test_native_alphabeta.py` 가 5개 변형(帥만·한 단·나노·미니·미들)의 무작위·긴·반복 대국의 국면에서 깊이 1·2·3 의 최고 점수 수 목록이 Python 과 같은지, 시드가 같으면 고르는 수가 같은지 견준다. 말 가치는 0.5 의 배수여야 합의 순서와 무관하게 같은 점수가 나온다(탐색 AI 의 가치표가 그렇다).
+- **한 수의 시간 [측정, 미들, 한 판의 국면 20개]**: 깊이 1 이 1.27ms 에서 1.99ms(변환 비용이라 오히려 느리다), 깊이 2 가 69.9ms 에서 3.2ms(**22배**), 깊이 3 이 192ms 에서 5.9ms(**33배**)다. 고른 수는 같았다.
+- **채점 전체 [측정, 시작 판 30개, 승점 합은 모두 192.0]**: 작업자 1 이 984초에서 456초, 2 가 619초에서 306초(순차 대비 **3.2배**), 3 이 382초에서 298초다. 작업자 3 은 이득이 없어 기본값은 2 로 둔다.
+- **고르는 법**: `scripts.shared.players.search_player(engine="rust")`, `panel_scorer(search_engine=...)`, `scripts.optimize --search-engine`(미들 기본 rust, 미니 python). 같은 수를 두므로 패널의 지문·점수의 정의는 그대로다. 모듈이 없으면 `RustModuleMissing` 이 빌드 명령을 알려 준다. 평가 대국의 다른 명령(`grade`·`rate`·`make_levels`)은 Python 이 기본이다.
+- **규칙·탐색이 두 곳에 있는 목록이 늘었다**: `eval/alphabeta.py` 와 `scripts/shared/material.py`(평가·수 순서)를 바꾸면 `rust/src/alphabeta.rs` 도 함께 고치고 다시 빌드해 `tests/test_native_alphabeta.py` 를 돌린다.
+
 ## Considered Options
 
 - **규칙만 Rust**: 가장 안전하지만 많아야 11% 준다. Python 과 Rust 를 오가는 비용까지 들어 이득이 없을 수 있다.

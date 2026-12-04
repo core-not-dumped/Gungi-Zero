@@ -843,6 +843,43 @@ def test_a_middle_trial_is_scored_once_by_the_last_checkpoint_on_a_smaller_panel
     assert trial.value == 7.0
 
 
+def test_the_panel_is_scored_in_several_processes_for_the_middle_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """채점 프로세스 수는 미들에서 2 가 기본이고 `--score-workers` 로 바꾼다. 미니는 하나다. 탐색
+    AI 의 엔진은 미들에서 Rust 가 기본이고 `--search-engine` 으로 바꾼다."""
+    fake_world(monkeypatch, lambda number, generation: 0)
+    options_seen: list[dict] = []
+
+    def fake_scorer(setup: Any, panel: Any, **options: Any):
+        options_seen.append(options)
+        return "panel-fingerprint", lambda path, method, names: {"total": 1.0}
+
+    monkeypatch.setattr(optimize, "panel_scorer", fake_scorer)
+    checkpoint = tmp_path / "short.pt"
+    checkpoint.write_bytes(b"x")
+    panel = ["--panel-checkpoint", str(checkpoint)]
+
+    optimize.main(middle_arguments(tmp_path, "--trials", "1", *panel))
+    optimize.main(
+        middle_arguments(
+            tmp_path / "two",
+            "--trials",
+            "1",
+            "--score-workers",
+            "3",
+            "--search-engine",
+            "python",
+            *panel,
+        )
+    )
+    optimize.main(["--game", "mini-gungi", "--trials", "1", *arguments(tmp_path / "mini")])
+
+    assert [options["workers"] for options in options_seen] == [2, 3, 1]
+    # 탐색 AI 는 미들에서 Rust 가 기본이다 (같은 수, 훨씬 빠르다). 미니는 Python 이다.
+    assert [options["search_engine"] for options in options_seen] == ["rust", "python", "python"]
+
+
 def test_the_middle_batch_size_is_fixed_at_256_and_not_tuned() -> None:
     from scripts.optimize import suggest_mini
 

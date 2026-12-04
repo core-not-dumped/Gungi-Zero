@@ -1,5 +1,6 @@
 //! 군의 자가 대국의 Rust 쪽 (ADR-0012). Python 에서는 `native/` 로만 쓴다.
 
+mod alphabeta;
 mod cache;
 mod gumbel;
 mod player;
@@ -96,6 +97,31 @@ impl Rules {
             })
             .collect();
         Ok((earlier, ending.map(|ending| (ending.winner, ending.reason as usize)), moves))
+    }
+
+    /// 탐색 AI(`eval.alphabeta`): `path` 의 마지막 국면에서 `depth` 수까지 본 최고 점수의 수들의
+    /// 번호. `evaluate` 가 내는 합법수의 순서이고 끝난 국면이면 비어 있다. `values` 는 말 종류의
+    /// 번호마다의 가치다. 계산하는 동안 GIL 을 놓는다.
+    fn best_moves(
+        &self,
+        py: Python<'_>,
+        path: Vec<PathNode>,
+        depth: usize,
+        values: Vec<f64>,
+    ) -> PyResult<Vec<usize>> {
+        if depth == 0 {
+            return Err(refused("깊이는 1 이상이다".into()));
+        }
+        if values.len() != self.0.kinds {
+            return Err(refused(format!(
+                "말 가치는 말 종류마다 하나다: {} 개를 받았고 종류는 {} 개다",
+                values.len(),
+                self.0.kinds
+            )));
+        }
+        let played = self.played(&path)?;
+        let rules = self.0.clone();
+        Ok(py.detach(move || alphabeta::best_moves(&rules, played, depth, &values)))
     }
 
     /// `path` 의 마지막 국면의 신경망 입력. 비교 테스트가 쓴다.

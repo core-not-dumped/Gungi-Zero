@@ -131,8 +131,8 @@ pub struct Rules {
     max_tier: usize,
     move_limit: u32,
     repetition_limit: u32,
-    kinds: usize,
-    marshal: usize,
+    pub kinds: usize,
+    pub marshal: usize,
     plane_tiers: usize,
     /// (말, 단, 칸) 마다, 빈 판에서 뻗는 방향마다의 길: `targets` 의 [시작, 끝) 들.
     paths: Vec<Vec<(u32, u32)>>,

@@ -53,7 +53,9 @@ study 전체에서 끝낸(완료와 중단) 시도의 수이고, 함께 돌던 �
 - 정책 출력의 모양은 `--policy-head planes|products` 로 정하고 study 에 남겨, 다르면 멈춘다.
 - 채점이 학습보다 오래 걸려(패널 100판에 약 55분, 탐색 AI 깊이 2·3 이 대부분, 2026-12-04) 중간
   채점과 가지치기는 없고, 마지막 세대 하나만 시작 판 `MIDDLE_PANEL_OPENINGS` 개(상대마다 60판)로
-  채점한다. 터미널은 둘, 자가 대국 작업자는 터미널마다 둘이다 (ADR-0013).
+  채점한다. 채점은 상대별로 프로세스 `--score-workers`(기본 2)개에 나눠 함께 돌고 탐색 AI 의 수는
+  Rust 로 구한다(`--search-engine`, Python 과 같은 수). 터미널은 둘,
+  자가 대국 작업자는 터미널마다 둘이다 (ADR-0013).
 """
 
 from __future__ import annotations
@@ -84,6 +86,7 @@ from scripts.shared.panel import (
     file_sha256,
     panel_scorer,
 )
+from scripts.shared.players import SEARCH_ENGINES
 from scripts.shared.setups import SETUPS, GameSetup
 from scripts.shared.solution import SOLUTION_PATH, load_solution_of
 from scripts.shared.training import CHECKPOINT_ROOT
@@ -132,6 +135,11 @@ MIDDLE_BUDGET = 1_000_000
 # 미들 시도의 작업자 수. 터미널 둘이 함께 돈다. 버퍼가 가득 차면 터미널마다 최대 약 9GB 이고 셋은
 # 32GB 의 한도를 넘을 수 있다.
 MIDDLE_SELF_PLAY_WORKERS = 2
+# 채점의 프로세스 수. 상대마다 나눠 함께 채점한다 (`panel_scorer`). 미들(시작 판 30개)은 작업자 3이
+# 382초·최대 12.4GB, 2가 619초·9.1GB 였고 승점은 같았다 (2026-12-04). 터미널 둘이 함께 돌아 메모리가
+# 더 위험하므로 2 다. 프로세스마다 torch·CUDA·평가 캐시가 따로 든다. 미니는 채점이 짧아 하나다.
+MIDDLE_SCORE_WORKERS = 2
+MINI_SCORE_WORKERS = 1
 # 미들 상대 패널의 시작 판 수(상대마다 두 배 판). 50개면 100판 채점에 약 55분(2026-12-04, 탐색 AI
 # 깊이 2·3 이 각 15·20분)이라 30개로 줄였다. 패널 지문은 시작 판을 포함하므로 study 에 남는다.
 MIDDLE_PANEL_OPENINGS = 30
@@ -623,6 +631,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"기본은 미니 {MINI_SELF_PLAY_WORKERS}, 미들 {MIDDLE_SELF_PLAY_WORKERS}",
     )
     parser.add_argument(
+        "--score-workers",
+        type=int,
+        help="미니·미들: 채점을 상대별로 나눠 함께 돌리는 프로세스 수 (승점은 같다). "
+        f"기본은 미니 {MINI_SCORE_WORKERS}, 미들 {MIDDLE_SCORE_WORKERS}. "
+        "프로세스마다 메모리가 든다",
+    )
+    parser.add_argument(
+        "--search-engine",
+        choices=SEARCH_ENGINES,
+        help="미니·미들: 채점 상대인 탐색 AI 를 계산하는 쪽 (같은 수를 둔다). 기본은 미니 python, "
+        "미들 rust 다. rust 는 `scripts.build_rust` 로 빌드한 모듈이 있어야 한다",
+    )
+    parser.add_argument(
         "--policy-head",
         choices=("flat", "planes", "products"),
         help="미들: 정책 출력의 모양. 주지 않으면 게임의 기본이다 (ADR-0013)",
@@ -656,8 +677,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.budget = args.budget or defaults[2]
     if args.self_play_workers is None:
         args.self_play_workers = defaults[3]
-    if min(args.trials, args.budget, args.self_play_workers) < 1:
-        parser.error("--trials, --budget, --self-play-workers 는 1 이상이다")
+    if args.score_workers is None:
+        args.score_workers = MIDDLE_SCORE_WORKERS if args.game == MIDDLE else MINI_SCORE_WORKERS
+    if args.search_engine is None:
+        args.search_engine = "rust" if args.game == MIDDLE else "python"
+    if min(args.trials, args.budget, args.self_play_workers, args.score_workers) < 1:
+        parser.error("--trials, --budget, --self-play-workers, --score-workers 는 1 이상이다")
     if args.confirm and not mini:
         parser.error("--confirm 은 미니와 미들에만 있다")
     if args.policy_head and args.game != MIDDLE:
@@ -738,6 +763,8 @@ def _panel_scorer(
             panel,
             simulations=setup.evaluation_simulations,
             device=args.device,
+            workers=args.score_workers,
+            search_engine=args.search_engine,
             **({"openings": MIDDLE_PANEL_OPENINGS} if args.game == MIDDLE else {}),
         )
     except (OSError, ValueError) as error:
