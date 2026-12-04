@@ -1,0 +1,296 @@
+"""군의의 Gumbel 자가 대국을 Rust 로 둔다. `ai.self_play.SelfPlayer` 의 구현이다.
+
+같은 시드·같은 시작 국면·같은 신경망에서 `ai.self_play.play_self_play_episodes` 와 같은 수를 둔다
+(ADR-0008, 0012). 규칙·입력 만들기·탐색·답 기억은 Rust 가, 신경망과 Gumbel 노이즈는 Python 이
+맡는다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+import torch
+
+from ai.batched import EvaluationCache
+from ai.network import Network
+from ai.self_play import (
+    NO_EXTRAS,
+    SampleExtras,
+    SelfPlayConfig,
+    SelfPlayResult,
+    SparsePolicy,
+    Turn,
+    finished_episode,
+)
+from engine.rules import EndReason
+from games.base import Game, MoveT, Outcome, Player, PositionT
+from games.mini_gungi import AnyGungiMove, Gungi, GungiPosition
+from native.rules import check_supported, path_nodes, rust_module, rust_rules
+
+# numpy 의 Gumbel 노이즈를 한 번에 뽑는 개수. 나눠 뽑아도 같은 값이 이어진다.
+NOISE_CHUNK = 256
+
+# Rust 가 종료 사유를 세는 순서 (`rust/src/rules.rs`).
+END_REASONS = (
+    EndReason.MARSHAL_CAPTURE,
+    EndReason.NO_LEGAL_MOVES,
+    EndReason.REPETITION,
+    EndReason.MOVE_LIMIT,
+)
+_PLAYERS = (Player.FIRST, Player.SECOND)
+
+
+@dataclass(frozen=True, eq=False)
+class PlayedGame:
+    """Rust 가 둔 대국 하나. 배열은 수마다 한 줄이다."""
+
+    start: GungiPosition
+    actions: list[int]
+    outcome: Outcome
+    reason: EndReason
+    # `(수, C, H, W)` 입력, `(수, 행동)` 합법수 마스크와 정책 타깃.
+    boards: npt.NDArray[np.float32]
+    legal_masks: npt.NDArray[np.bool_]
+    policies: npt.NDArray[np.float32]
+    search_values: npt.NDArray[np.float64]
+    surprises: npt.NDArray[np.float64]
+    root_values: npt.NDArray[np.float64]
+    # 수마다, 합법수 순서의 방문 수.
+    visits: list[npt.NDArray[np.uint32]]
+
+
+def check_playable(game: Game[Any, Any], config: SelfPlayConfig) -> None:
+    """Rust 로 둘 수 없는 게임이나 탐색 방식이면 `ValueError`, 모듈이 없으면
+    `RustModuleMissing`."""
+    if not isinstance(game, Gungi):
+        raise ValueError(f"Rust 자가 대국은 군의만 둔다: {type(game).__name__}")
+    if config.gumbel is None:
+        raise ValueError("Rust 자가 대국은 Gumbel 만 둔다")
+    check_supported(game)
+    rust_module()
+
+
+def play_self_play_episodes(
+    game: Game[PositionT, MoveT],
+    network: Network,
+    config: SelfPlayConfig,
+    games: Iterable[tuple[int, PositionT | None]],
+    *,
+    parallel: int,
+    device: torch.device | str = "cpu",
+    cache: EvaluationCache | None = None,
+    extras: SampleExtras = NO_EXTRAS,
+    sides: int | None = None,
+) -> list[SelfPlayResult[PositionT, MoveT]]:
+    """`ai.self_play.play_self_play_episodes` 와 같다. `cache` 는 그 크기만 쓰고 물은 수와 평가한
+    수를 적는다 — 기억은 Rust 가 이 호출 안에서만 한다. `sides` 는 `play_games` 의 것이다."""
+    check_playable(game, config)
+    assert isinstance(game, Gungi)
+    played = play_games(
+        game, network, config, games, parallel=parallel, device=device, cache=cache, sides=sides
+    )
+    results: list[Any] = [_episode(game, one, extras) for one in played]
+    return results
+
+
+def play_games(
+    game: Gungi,
+    network: Network,
+    config: SelfPlayConfig,
+    games: Iterable[tuple[int, Any]],
+    *,
+    parallel: int,
+    device: torch.device | str = "cpu",
+    cache: EvaluationCache | None = None,
+    sides: int | None = None,
+) -> list[PlayedGame]:
+    """대국을 모두 둔다. 결과는 `games` 의 순서다.
+
+    대국을 두 묶음(`SIDES`)에 나눠, 묶음마다 `parallel` 판까지 함께 두며 평가를 묶는다. 한 묶음이
+    GPU 에서 평가되는 동안 다른 묶음의 탐색(Rust)을 돌린다 — 둘이 번갈아 기다리면 GPU 가 논다
+    (`.scratch/training-speed/issues/03-overlap-cpu-gpu.md`). 대국마다의 시드와 노이즈는 그대로이고
+    바뀌는 것은 묶음의 구성뿐이다. 답 기억은 묶음마다 따로다.
+
+    `sides` 는 묶음 수이고 없으면 `SIDES` 다. 1 이면 묶는 순서가 `ai.batched.run_batched` 와 같아,
+    테스트가 Python 과 묶음 크기·답 기억까지 맞춰 본다.
+    """
+    check_playable(game, config)
+    if parallel < 1:
+        raise ValueError(f"함께 두는 판 수는 1 이상이다: {parallel}")
+    gumbel = config.gumbel
+    assert gumbel is not None
+    cuda = torch.device(device).type == "cuda"
+    sides = [
+        _Side(
+            rust_module().Player(
+                rust_rules(game),
+                simulations=config.simulations,
+                considered=gumbel.considered,
+                c_visit=gumbel.c_visit,
+                c_scale=gumbel.c_scale,
+                gumbel_scale=gumbel.gumbel_scale,
+                cache_capacity=0 if cache is None else cache.capacity,
+            ),
+            _Buffers(parallel, game.tensor_shape, game.action_space_size, pinned=cuda),
+        )
+        for _ in range(SIDES if sides is None else sides)
+    ]
+    starts: list[GungiPosition] = []
+    # 두고 있는 대국마다 노이즈를 뽑는 난수.
+    noises: dict[int, np.random.Generator] = {}
+    played: dict[int, PlayedGame] = {}
+    waiting: Iterator[tuple[int, Any]] = iter(games)
+    exhausted = False
+
+    def advance(side: _Side) -> None:
+        while (number := side.player.run()) is not None:
+            side.player.feed(number, noises[number].gumbel(size=NOISE_CHUNK))
+
+    def refill(side: _Side) -> None:
+        """빈자리에 다음 대국을 앉히고 끝난 대국을 거둔다."""
+        nonlocal exhausted
+        while not exhausted and side.player.asking < parallel:
+            task = next(waiting, None)
+            if task is None:
+                exhausted = True
+                break
+            seed, start = task
+            start = game.initial_position() if start is None else start
+            number = len(starts)
+            starts.append(start)
+            noises[number] = np.random.default_rng(seed)
+            side.player.start(number, path_nodes(game, start.engine_position))
+            advance(side)
+        for finished in side.player.take_finished():
+            number = finished[0]
+            del noises[number]
+            played[number] = _played_game(game, starts[number], finished)
+
+    def submit(side: _Side) -> None:
+        """묶음의 평가를 GPU 에 넣는다. 끝나기를 기다리지 않는다."""
+        count = side.player.batch(side.buffers.boards)
+        side.pending = _Evaluation(network, side.buffers, count, device)
+        if cache is not None:
+            cache.evaluated += count
+
+    for side in sides:
+        refill(side)
+        if side.player.asking:
+            submit(side)
+    while any(side.pending is not None for side in sides):
+        for side in sides:
+            if side.pending is None:
+                continue
+            logits, values = side.pending.result()
+            side.pending = None
+            side.player.answer(logits, values)
+            advance(side)
+            refill(side)
+            if side.player.asking:
+                submit(side)
+    if cache is not None:
+        cache.asked += sum(side.player.asked for side in sides)
+    return [played[number] for number in range(len(starts))]
+
+
+# 대국을 나누는 묶음 수. 한 묶음을 평가하는 동안 다른 묶음을 탐색한다.
+SIDES = 2
+
+
+class _Buffers:
+    """묶음 하나의 입출력 자리. CUDA 에서는 고정 메모리라 기다리지 않고 복사한다."""
+
+    def __init__(
+        self, parallel: int, shape: tuple[int, int, int], actions: int, *, pinned: bool
+    ) -> None:
+        self.input = torch.empty((parallel, *shape), dtype=torch.float32, pin_memory=pinned)
+        self.boards = self.input.numpy()
+        self.logits = torch.empty((parallel, actions), dtype=torch.float32, pin_memory=pinned)
+        self.values = torch.empty((parallel,), dtype=torch.float32, pin_memory=pinned)
+
+
+class _Evaluation:
+    """`count` 판의 평가. CUDA 에서는 넣어만 두고 `result` 에서 끝나기를 기다린다. 묶음의 자리는
+    결과를 받기 전까지 다시 쓰지 않는다."""
+
+    def __init__(
+        self, network: Network, buffers: _Buffers, count: int, device: torch.device | str
+    ) -> None:
+        self._event: torch.cuda.Event | None = None
+        with torch.inference_mode():
+            boards = buffers.input[:count].to(device, non_blocking=True)
+            logits, values = network(boards)
+            self._logits = buffers.logits[:count]
+            self._values = buffers.values[:count]
+            self._logits.copy_(logits, non_blocking=True)
+            self._values.copy_(values, non_blocking=True)
+        if torch.device(device).type == "cuda":
+            self._event = torch.cuda.Event()
+            self._event.record()
+
+    def result(self) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+        if self._event is not None:
+            self._event.synchronize()
+        return self._logits.numpy(), self._values.numpy()
+
+
+@dataclass(eq=False)
+class _Side:
+    """대국 묶음 하나: Rust 의 대국들과 넣어 둔 평가."""
+
+    player: Any
+    buffers: _Buffers
+    pending: _Evaluation | None = None
+
+
+def _played_game(game: Gungi, start: GungiPosition, finished: tuple[Any, ...]) -> PlayedGame:
+    _, actions, (winner, reason), *arrays = finished
+    boards, masks, policies, search_values, surprises, root_values, visits, counts = arrays
+    moves, space = len(actions), game.action_space_size
+    ends = np.cumsum(np.frombuffer(counts, dtype=np.uint32))
+    return PlayedGame(
+        start,
+        actions,
+        Outcome.DRAW if winner is None else Outcome.win_for(_PLAYERS[winner]),
+        END_REASONS[reason],
+        np.frombuffer(boards, dtype=np.float32).reshape(moves, *game.tensor_shape),
+        np.frombuffer(masks, dtype=np.bool_).reshape(moves, space),
+        np.frombuffer(policies, dtype=np.float32).reshape(moves, space),
+        np.frombuffer(search_values, dtype=np.float64),
+        np.frombuffer(surprises, dtype=np.float64),
+        np.frombuffer(root_values, dtype=np.float64),
+        np.split(np.frombuffer(visits, dtype=np.uint32), ends[:-1]) if moves else [],
+    )
+
+
+def _episode(
+    game: Gungi, played: PlayedGame, extras: SampleExtras
+) -> SelfPlayResult[GungiPosition, AnyGungiMove]:
+    moves = tuple(game.move_from_action_index(index) for index in played.actions)
+    # 최종 국면은 경로까지 있어야 해서 수를 다시 둔다. Rust 가 고른 합법수라 다시 확인하지 않는다.
+    positions = [played.start]
+    for move in moves:
+        positions.append(game.play_known_legal(positions[-1], move))
+    turns = [
+        Turn(
+            position,
+            board,
+            SparsePolicy.over(np.flatnonzero(mask), policy),
+            search_value,
+            surprise,
+        )
+        for position, board, mask, policy, search_value, surprise in zip(
+            positions[:-1],
+            played.boards,
+            played.legal_masks,
+            played.policies,
+            played.search_values.tolist(),
+            played.surprises.tolist(),
+            strict=True,
+        )
+    ]
+    return finished_episode(game, turns, moves, positions[-1], played.outcome, extras)

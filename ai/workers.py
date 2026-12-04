@@ -26,7 +26,7 @@ import torch
 
 from ai.batched import EvaluationCache
 from ai.graphed import GraphedNetwork
-from ai.network import Network
+from ai.network import Autocast, Network, low_precision, prepare_precision
 from ai.self_play import SelfPlayer, SelfPlayResult, play_self_play_episodes
 from games.base import Game, MoveT, PositionT
 
@@ -83,6 +83,9 @@ def play_generation(
     답 기억과 CUDA graph 는 가중치가 그대로인 이 호출 안에서만 쓴다.
     """
     evaluator: Network = network
+    if low_precision(config.precision, device):
+        prepare_precision(network, config.precision, device)
+        evaluator = Autocast(network)
     if config.cuda_graph and torch.device(device).type == "cuda":
         evaluator = GraphedNetwork(evaluator, game.tensor_shape, config.parallel_games, device)
     counted = _Counted(evaluator)

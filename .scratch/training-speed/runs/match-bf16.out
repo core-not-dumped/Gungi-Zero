@@ -1,0 +1,2 @@
+{"positions": 150, "same_move": 128, "mean_root_value_gap": 0.018710361471566416, "max_root_value_gap": 0.10189296663416048}
+{"wins": 43, "draws": 9, "losses": 48, "score": 0.475, "elo_low_minus_fp32": -17.4, "seconds": 510}

@@ -1,0 +1,78 @@
+diff --git a/tests/test_native.py b/tests/test_native.py
+index 82f6ff3..6e8cc40 100644
+--- a/tests/test_native.py
++++ b/tests/test_native.py
+@@ -9,6 +9,7 @@ Python 이 정답지다. 고른 수가 하나라도 다르면 실패이고, 정
+ import json
+ import os
+ import random
++from functools import partial
+ from dataclasses import replace
+ from functools import cache
+ from pathlib import Path
+@@ -422,7 +423,7 @@ def test_the_self_play_is_the_same(variant: str, parallel: int, remembered: int)
+     config = SelfPlayConfig(12, gumbel=GUMBEL)
+     games = list(enumerate([*random_starts(game, 9), walks(variant)[0][-1]]))
+     played = []
+-    for player in (play_self_play_episodes, native.play_self_play_episodes):
++    for player in (play_self_play_episodes, partial(native.play_self_play_episodes, sides=1)):
+         network = WavyNetwork(game.action_space_size)
+         memory = EvaluationCache(remembered) if remembered else None
+         results = player(
+@@ -442,6 +443,35 @@ def test_the_self_play_is_the_same(variant: str, parallel: int, remembered: int)
+     assert rust_counts == counts
+ 
+ 
++@pytest.mark.parametrize("remembered", [0, 40, 10_000])
++@pytest.mark.parametrize("variant", ["mini", "middle"])
++def test_two_sides_play_the_same_games_as_one(variant: str, remembered: int) -> None:
++    """두 묶음이 번갈아 평가해도 대국마다의 수와 학습 샘플은 한 묶음과 같다. 판마다 답이 정해진
++    신경망이라 묶음의 구성과 답 기억의 차이가 결과를 바꾸지 않는다."""
++    game = Gungi(MINI_GUNGI if variant == "mini" else MIDDLE_GUNGI)
++    config = SelfPlayConfig(8, gumbel=GUMBEL)
++    games = list(enumerate(random_starts(game, 7)))
++    played = []
++    for sides in (1, 2):
++        memory = EvaluationCache(remembered) if remembered else None
++        played.append(
++            native.play_self_play_episodes(
++                game,
++                WavyNetwork(game.action_space_size),
++                config,
++                games,
++                parallel=3,
++                cache=memory,
++                extras=EXTRAS,
++                sides=sides,
++            )
++        )
++
++    one, two = played
++    for expected, result in zip(one, two, strict=True):
++        assert_close(expected, result)
++
++
+ @pytest.mark.parametrize("remembered", [0, 40, 10_000])
+ def test_the_self_play_with_hands_is_the_same(remembered: int) -> None:
+     """미들 군의: 놓기가 섞인 수와 순서, 답 기억, 지나온 길이 있는 시작 국면이 Python 과 같다."""
+@@ -449,7 +479,7 @@ def test_the_self_play_with_hands_is_the_same(remembered: int) -> None:
+     config = SelfPlayConfig(8, gumbel=GUMBEL)
+     games = list(enumerate([*random_starts(game, 4), walks("middle")[0][-1]]))
+     played = []
+-    for player in (play_self_play_episodes, native.play_self_play_episodes):
++    for player in (play_self_play_episodes, partial(native.play_self_play_episodes, sides=1)):
+         network = WavyNetwork(game.action_space_size)
+         memory = EvaluationCache(remembered) if remembered else None
+         results = player(game, network, config, games, parallel=3, cache=memory, extras=EXTRAS)
+@@ -553,8 +583,9 @@ def test_two_workers_play_the_same_games_as_one(remembered: int) -> None:
+     for a, b, c in zip(expected, one, two, strict=True):
+         assert_close(a, b)
+         assert_close(a, c)
+-    assert one_stats == expected_stats
+-    assert two_stats.asked == expected_stats.asked
++    # 묻는 국면은 같다. 평가를 묶는 크기와 답 기억은 Rust 의 두 묶음(`native.self_play.SIDES`)과
++    # 작업자 수에 따라 다르다.
++    assert one_stats.asked == two_stats.asked == expected_stats.asked
+ 
+ 
+ # 고르기

@@ -60,6 +60,8 @@ OVERRIDABLE: dict[str, Callable[[str], Any]] = {
     "short_value_horizons": _horizons,
     # 정책 출력의 모양 (`ai.resnet.POLICY_HEADS`).
     "policy_head": str,
+    # 자가 대국 평가와 학습의 계산 정밀도 (`ai.network.PRECISIONS`).
+    "precision": str,
     # 자가 대국의 탐색 방식 (`scripts.shared.setups.with_method`). 다른 값보다 먼저 바꾼다.
     "method": str,
 }

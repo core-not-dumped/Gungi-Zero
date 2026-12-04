@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ai.logger import Logger, MemoryLogger
+from ai.network import PRECISIONS
 from ai.resnet import POLICY_HEADS, ResNet
 from ai.training import seed_everything, train
 from scripts.shared.engines import self_player
@@ -42,7 +43,11 @@ def config_hash(settings: Mapping[str, Any]) -> str:
     # 기본(Python)은 적지 않는다. 엔진을 고르기 전의 `resume.pt` 를 계속 이을 수 있게 한다. 정책
     # 출력의 모양도 같다.
     if isinstance(training, Mapping) and training.get("self_play_engine") == "python":
-        kept["training"] = {k: v for k, v in training.items() if k != "self_play_engine"}
+        training = {k: v for k, v in training.items() if k != "self_play_engine"}
+        kept["training"] = training
+    # 정밀도도 기본(fp32)은 적지 않는다. 정밀도를 고르기 전의 `resume.pt` 를 이을 수 있게 한다.
+    if isinstance(training, Mapping) and training.get("precision") == PRECISIONS[0]:
+        kept["training"] = {k: v for k, v in training.items() if k != "precision"}
     network = kept.get("network")
     if isinstance(network, Mapping) and network.get("policy_head") == POLICY_HEADS[0]:
         kept["network"] = {k: v for k, v in network.items() if k != "policy_head"}

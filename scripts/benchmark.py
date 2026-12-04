@@ -39,6 +39,7 @@ from typing import Any
 import torch
 
 from ai.checkpoint import load_network
+from ai.network import PRECISIONS
 from ai.resnet import ResNet
 from ai.training import SELF_PLAY_ENGINES, TrainingConfig, draw_games, seed_everything, train_steps
 from ai.workers import SelfPlayWorkers
@@ -198,13 +199,13 @@ def render_table(rows: Sequence[dict[str, Any]]) -> str:
             lines.append(f"| {row['game']} | {row['method']} | {row['engine']} | {shares} |")
         return "\n".join(lines) + "\n"
     lines = [
-        "| 게임 | 방식 | 엔진 | 작업자 | 동시 판 | 장치 | 자가 대국 초/세대 | 학습 초/세대 | ms/수 "
-        "| 평균 묶음 | 답 기억 |",
-        "| --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |",
+        "| 게임 | 방식 | 엔진 | 정밀도 | 작업자 | 동시 판 | 장치 | 자가 대국 초/세대 | 학습 초/세대 "
+        "| ms/수 | 평균 묶음 | 답 기억 |",
+        "| --- | --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for row in rows:
         lines.append(
-            f"| {row['game']} | {row['method']} | {row['engine']} "
+            f"| {row['game']} | {row['method']} | {row['engine']} | {row['precision']} "
             f"| {row['workers']} | {row['parallel']} "
             f"| {row['self_play_device']} "
             f"| {row['self_play_seconds']:.2f} | {row['training_seconds']:.2f} "
@@ -220,6 +221,7 @@ def _describe(bench: Bench, device: str) -> dict[str, Any]:
         "game": bench.setup.name,
         "method": config.self_play.method,
         "engine": config.self_play_engine,
+        "precision": config.precision,
         "episodes": config.episodes_per_generation,
         "workers": config.self_play_workers,
         "parallel": config.parallel_games,
@@ -265,6 +267,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=[SELF_PLAY_ENGINES[0]],
         help="자가 대국을 두는 쪽. 여럿이면 차례로 잰다",
     )
+    parser.add_argument(
+        "--precision",
+        choices=PRECISIONS,
+        nargs="+",
+        help="자가 대국 평가와 학습의 계산 정밀도. 여럿이면 차례로 잰다 (기본: 학습 설정)",
+    )
     parser.add_argument("--nano-checkpoint", type=Path, default=NANO_CHECKPOINT)
     # 미니 군의는 학습한 체크포인트가 아직 없다. 생기면(5단계) 대국 길이가 달라져 다시 잰다.
     parser.add_argument("--mini-checkpoint", type=Path, help="없으면 학습하지 않은 신경망")
@@ -303,21 +311,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 프로파일은 작업자 프로세스 안을 보지 못해 따로 정하지 않으면 작업자 1개다.
         default_workers = 1 if args.profile else config.self_play_workers
         runs = [
-            (method, engine, workers, evaluation_device)
+            (method, engine, workers, evaluation_device, precision)
             for method in args.method
             for engine in args.engine
             for workers in args.workers or [default_workers]
             for evaluation_device in args.self_play_device or [config.self_play_device]
+            for precision in args.precision or [config.precision]
         ]
-        for method, engine, workers, evaluation_device in runs:
+        for method, engine, workers, evaluation_device, precision in runs:
             searched = with_method(replace(prepared.setup, training=prepared.config), method)
+            # 실행마다 신경망을 새로 복사한다. bf16 은 가중치를 `channels_last` 로 바꿔 두므로, 같은
+            # 신경망을 쓰면 뒤의 fp32 실행이 느려진다.
             bench = replace(
                 prepared,
+                network=copy.deepcopy(prepared.network),
                 config=replace(
                     searched.training,
                     self_play_engine=engine,
                     self_play_workers=workers,
                     self_play_device=evaluation_device,
+                    precision=precision,
                 ),
             )
             row = _describe(bench, args.device)

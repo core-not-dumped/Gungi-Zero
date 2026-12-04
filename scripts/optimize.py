@@ -132,8 +132,8 @@ MINI_BUDGET = 1_000_000
 # 190초(11세대, 약 35분)다. 최대 메모리는 3.8~4.3GB 였다(버퍼가 차기 전).
 MIDDLE_BUDGET = 1_000_000
 # 미들 시도의 작업자 수. 터미널 둘이 함께 돈다. 버퍼가 가득 차면 터미널마다 최대 약 9GB 이고 셋은
-# 32GB 의 한도를 넘을 수 있다.
-MIDDLE_SELF_PLAY_WORKERS = 2
+# 32GB 의 한도를 넘을 수 있다. 1 이 2 보다 빨랐다(`MIDDLE_GUNGI_TRAINING.self_play_workers`).
+MIDDLE_SELF_PLAY_WORKERS = 1
 # 채점의 프로세스 수. 상대마다 나눠 함께 채점한다 (`panel_scorer`). 미들(시작 판 30개)은 작업자 3이
 # 382초·최대 12.4GB, 2가 619초·9.1GB 였고 승점은 같았다 (2026-12-04). 터미널 둘이 함께 돌아 메모리가
 # 더 위험하므로 2 다. 프로세스마다 torch·CUDA·평가 캐시가 따로 든다. 미니는 채점이 짧아 하나다.
@@ -770,7 +770,7 @@ def _panel_scorer(
 
 
 def training_methods(game: str, method: str) -> str:
-    """시도가 쓰는 학습 방법 M1~M7 의 값(학습률을 내리는 세대 수는 시도마다 정한다). study 에
+    """시도가 쓰는 학습 방법 M1~M7 의 값과 계산 정밀도(학습률을 내리는 세대 수는 시도마다 정한다). study 에
     남겨, 방법이 다른 시도를 한 study 에서 견주지 않게 한다."""
     training = apply_overrides(SETUPS[game], {"method": method}).training
     names = (
@@ -782,6 +782,7 @@ def training_methods(game: str, method: str) -> str:
         "surprise_fraction",
         "learning_rate_final_fraction",
         "weight_average_decay",
+        "precision",
     )
     return ", ".join(f"{name}={getattr(training, name)}" for name in names)
 

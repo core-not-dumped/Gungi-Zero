@@ -1,0 +1,32 @@
+{"precision": "fp32-tf32", "size": 8, "micros": 705.2, "finite": true, "policy_diff": 0.0007920563220977783, "value_diff": 0.004336655139923096}
+{"precision": "fp32-tf32", "size": 16, "micros": 1015.4, "finite": true, "policy_diff": 0.0007920563220977783, "value_diff": 0.004336684942245483}
+{"precision": "fp32-tf32", "size": 32, "micros": 1700.0, "finite": true, "policy_diff": 0.0008134245872497559, "value_diff": 0.0039535462856292725}
+{"precision": "fp32-tf32", "size": 64, "micros": 2767.9, "finite": true, "policy_diff": 0.0008134245872497559, "value_diff": 0.003953605890274048}
+{"precision": "fp32", "size": 8, "micros": 868.8, "finite": true, "policy_diff": 0.0, "value_diff": 0.0}
+{"precision": "fp32", "size": 16, "micros": 1221.5, "finite": true, "policy_diff": 0.0, "value_diff": 0.0}
+{"precision": "fp32", "size": 32, "micros": 2346.6, "finite": true, "policy_diff": 0.0, "value_diff": 0.0}
+{"precision": "fp32", "size": 64, "micros": 4305.6, "finite": true, "policy_diff": 0.0, "value_diff": 0.0}
+{"precision": "bf16", "size": 8, "micros": 550.5, "finite": true, "policy_diff": 0.03705710172653198, "value_diff": 0.0476013645529747}
+{"precision": "bf16", "size": 16, "micros": 730.3, "finite": true, "policy_diff": 0.03705710172653198, "value_diff": 0.04760139435529709}
+{"precision": "bf16", "size": 32, "micros": 1139.8, "finite": true, "policy_diff": 0.03705710172653198, "value_diff": 0.04760124534368515}
+{"precision": "bf16", "size": 64, "micros": 1643.0, "finite": true, "policy_diff": 0.03705710172653198, "value_diff": 0.047601424157619476}
+{"precision": "bf16-cl", "size": 8, "micros": 429.3, "finite": true, "policy_diff": 0.03705710172653198, "value_diff": 0.0476013645529747}
+{"precision": "bf16-cl", "size": 16, "micros": 548.9, "finite": true, "policy_diff": 0.03705710172653198, "value_diff": 0.04760139435529709}
+{"precision": "bf16-cl", "size": 32, "micros": 884.9, "finite": true, "policy_diff": 0.03705710172653198, "value_diff": 0.04760124534368515}
+{"precision": "bf16-cl", "size": 64, "micros": 1215.5, "finite": true, "policy_diff": 0.03705710172653198, "value_diff": 0.047601424157619476}
+{"precision": "fp16", "size": 8, "micros": 517.6, "finite": true, "policy_diff": 0.002474963665008545, "value_diff": 0.0047174617648124695}
+{"precision": "fp16", "size": 16, "micros": 683.0, "finite": true, "policy_diff": 0.002474963665008545, "value_diff": 0.004717431962490082}
+{"precision": "fp16", "size": 32, "micros": 1091.3, "finite": true, "policy_diff": 0.002474963665008545, "value_diff": 0.004717320203781128}
+{"precision": "fp16", "size": 64, "micros": 1586.7, "finite": true, "policy_diff": 0.002474963665008545, "value_diff": 0.004717491567134857}
+{"precision": "fp16-cl", "size": 8, "micros": 407.4, "finite": true, "policy_diff": 0.0024750232696533203, "value_diff": 0.0056906044483184814}
+{"precision": "fp16-cl", "size": 16, "micros": 524.1, "finite": true, "policy_diff": 0.0024750232696533203, "value_diff": 0.005690634250640869}
+{"precision": "fp16-cl", "size": 32, "micros": 866.3, "finite": true, "policy_diff": 0.0024750232696533203, "value_diff": 0.0056906044483184814}
+{"precision": "fp16-cl", "size": 64, "micros": 1202.0, "finite": true, "policy_diff": 0.0024750232696533203, "value_diff": 0.0056906044483184814}
+
+정밀도               8판       16판       32판       64판   정책차이   가치차이
+fp32-tf32       705µs     1015µs     1700µs     2768µs   8.1e-04   4.3e-03
+fp32            869µs     1222µs     2347µs     4306µs   0.0e+00   0.0e+00
+bf16            550µs      730µs     1140µs     1643µs   3.7e-02   4.8e-02
+bf16-cl         429µs      549µs      885µs     1216µs   3.7e-02   4.8e-02
+fp16            518µs      683µs     1091µs     1587µs   2.5e-03   4.7e-03
+fp16-cl         407µs      524µs      866µs     1202µs   2.5e-03   5.7e-03

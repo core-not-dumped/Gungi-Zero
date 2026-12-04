@@ -246,6 +246,9 @@ MINI_GUNGI_TRAINING = TrainingConfig(
     learning_rate_decay_generations=100,
     learning_rate_final_fraction=0.1,
     weight_average_decay=0.999,
+    # 자가 대국 평가와 학습 스텝을 bf16 으로 한다(CUDA 에서만, 소유자 결정 2026-12-04, ADR-0008 의
+    # 고침). 미들이 이어받는다. 미니에서는 속도를 재지 않았다.
+    precision="bf16",
 )
 # M5 의 첫 값 (KataGo). Gumbel 자가 대국에만 켠다.
 GUMBEL_SURPRISE_FRACTION = 0.5
@@ -280,6 +283,13 @@ MIDDLE_GUNGI_TRAINING = replace(
     # 답 하나가 28.7KB 다(미니 7.1KB). 64판을 함께 둘 때 다시 쓰는 비율은 5,000개부터 늘지 않았다
     # (2세대 신경망에서 9.5%). 두 배로 잡아 작업자 하나에 약 290MB 다.
     evaluation_cache=10_000,
+    # 작업자 프로세스 없이 학습하는 프로세스에서 둔다. Rust 자가 대국에서 작업자 1·2·3 을 재 보니 1 이
+    # 가장 빨랐다(64판, fp32 21.9·25.9·32.5초, bf16 12.4·14.7초). 작업자가 늘면 GPU 를 나눠 써 평가를
+    # 묶는 크기가 줄어든다 (`.scratch/training-speed`, 2026-12-04).
+    self_play_workers=1,
+    # 자가 대국 평가와 학습 스텝을 bf16 으로 한다(CUDA 에서만, 소유자 결정 2026-12-04, ADR-0008 의
+    # 고침). fp32 와의 학습 비교(`.scratch/training-speed/issues/02-bf16.md` 5)는 아직 하지 않았다.
+    precision="bf16",
 )
 MIDDLE_GUNGI_EVALUATION_SIMULATIONS = 100
 # Gumbel 로 학습할 때의 자가 대국 시작과 Q 배율. 미니에서 옮긴 처음 값이다.

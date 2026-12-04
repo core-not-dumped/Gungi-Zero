@@ -1,0 +1,5 @@
+{"game": "middle-gungi", "method": "gumbel", "engine": "rust", "precision": "bf16", "episodes": 200, "workers": 1, "parallel": 64, "cache": 10000, "cuda_graph": true, "device": "cuda", "self_play_device": "cuda", "simulations": 40, "steps": 1, "self_play_seconds": 12.571268300001975, "training_seconds": 0.3016672999947332, "ms_per_move": 1.3963421415086055, "moves": 9003, "mean_batch": 26.411742096665705, "remembered_fraction": 0.20401313579446068, "worker_startup_seconds": 0.0030644999933429062, "self_play_runs": [12.571268300001975], "training_runs": [0.3016672999947332]}
+
+| 게임 | 방식 | 엔진 | 정밀도 | 작업자 | 동시 판 | 장치 | 자가 대국 초/세대 | 학습 초/세대 | ms/수 | 평균 묶음 | 답 기억 |
+| --- | --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| middle-gungi | gumbel | rust | bf16 | 1 | 64 | cuda | 12.57 | 0.30 | 1.40 | 26.4 | 20% |

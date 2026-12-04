@@ -29,7 +29,7 @@ from ai.checkpoint import (
 )
 from ai.logger import Logger
 from ai.losses import batch_losses, check_heads
-from ai.network import AuxiliaryHeads
+from ai.network import PRECISIONS, AuxiliaryHeads, low_precision, prepare_precision
 from ai.self_play import (
     SampleExtras,
     SelfPlayConfig,
@@ -74,6 +74,9 @@ class TrainingConfig:
     self_play_device: str | None = None
     # 자가 대국을 두는 쪽의 이름. 두는 수는 같다 (ADR-0012). 그 구현은 `train` 에 주입한다.
     self_play_engine: str = "python"
+    # 자가 대국 평가와 학습 스텝의 계산 정밀도 (`ai.network.PRECISIONS`). "bf16" 은 CUDA 에서만
+    # 효과가 있고 두는 수가 바뀐다 (ADR-0008 의 고침).
+    precision: str = "fp32"
 
     # 아래는 켜고 끄는 학습 방법이다 (`.scratch/training-methods`). 모두 꺼져 있으면 AlphaZero 의
     # 기본 학습이다.
@@ -113,6 +116,8 @@ class TrainingConfig:
                 raise ValueError(f"{name} 은 1 이상이다: {getattr(self, name)}")
         if self.self_play_engine not in SELF_PLAY_ENGINES:
             raise ValueError(f"모르는 자가 대국 엔진이다: {self.self_play_engine!r}")
+        if self.precision not in PRECISIONS:
+            raise ValueError(f"모르는 정밀도다: {self.precision!r}")
         if self.self_play_engine == "rust" and self.self_play.gumbel is None:
             raise ValueError("Rust 자가 대국은 Gumbel 만 둔다")
         if self.evaluation_cache < 0:
@@ -396,11 +401,16 @@ def train_steps(
     """
     check_heads(network, config)
     cumulative = None if weights is None else list(accumulate(weights))
+    prepare_precision(network, config.precision, device)
+    # 손실은 `batch_losses` 가 float32 로 계산한다. bfloat16 은 범위가 float32 와 같아 손실 배율
+    # (`GradScaler`)이 필요 없다.
+    low = low_precision(config.precision, device)
     network.train()
     losses: list[dict[str, float]] = []
     for _ in range(config.steps_per_generation):
         batch = rng.choices(samples, cum_weights=cumulative, k=config.batch_size)
-        step = batch_losses(network, batch, config, device)
+        with torch.autocast(torch.device(device).type, dtype=torch.bfloat16, enabled=low):
+            step = batch_losses(network, batch, config, device)
         optimizer.zero_grad()
         step.total.backward()
         optimizer.step()

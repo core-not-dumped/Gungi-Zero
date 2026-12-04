@@ -14,7 +14,7 @@ import torch
 from ai.checkpoint import load_resume
 from ai.logger import MemoryLogger
 from ai.resnet import ResNet, ResNetConfig
-from ai.self_play import SelfPlayConfig, TrainingSample, play_self_play_episode
+from ai.self_play import SelfPlayConfig, SparsePolicy, TrainingSample, play_self_play_episode
 from ai.training import ResumeError, TrainingConfig, seed_everything, train, train_steps
 from games.base import Game
 from games.middle_gungi import MIDDLE_GUNGI
@@ -245,6 +245,46 @@ def test_the_same_seed_gives_the_same_generations_on_the_cpu(tmp_path: Path) -> 
         first = load(tmp_path / "first" / name)
         assert same(first, load(tmp_path / "again" / name))
         assert not same(first, load(tmp_path / "other" / name))
+
+
+def test_bf16_changes_nothing_on_the_cpu(tmp_path: Path) -> None:
+    # bfloat16 은 CUDA 에서만 켜진다. CPU 의 학습은 fp32 와 비트까지 같다.
+    def trained(directory: Path, precision: str) -> None:
+        game = TicTacToe()
+        seed_everything(0)
+        network = ResNet(game.tensor_shape, game.action_space_size, ResNetConfig(1, 8))
+        run(game, directory, small_config(precision=precision), network=network, generations=2)
+
+    trained(tmp_path / "fp32", "fp32")
+    trained(tmp_path / "bf16", "bf16")
+
+    for name in ("generation-0001.pt", "generation-0002.pt"):
+        assert same(load(tmp_path / "fp32" / name), load(tmp_path / "bf16" / name))
+
+
+def test_an_unknown_precision_is_refused() -> None:
+    with pytest.raises(ValueError, match="정밀도"):
+        small_config(precision="fp16")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA 가 없다")
+def test_bf16_training_on_cuda_keeps_float32_weights_and_finite_losses() -> None:
+    game = TicTacToe()
+    seed_everything(0)
+    network = ResNet(game.tensor_shape, game.action_space_size, ResNetConfig(2, 16)).to("cuda")
+    optimizer = torch.optim.Adam(network.parameters(), lr=1e-3)
+    start = game.initial_position()
+    legal = [game.action_index(move) for move in game.legal_moves(start)]
+    target = np.zeros(game.action_space_size, dtype=np.float32)
+    target[legal[0]] = 1.0
+    samples = [TrainingSample(game.encode(start), SparsePolicy.over(legal, target), 1.0)] * 8
+    losses = train_steps(
+        network, optimizer, samples, small_config(precision="bf16"), random.Random(0), "cuda"
+    )
+
+    assert all(math.isfinite(loss["total"]) for loss in losses)
+    assert all(parameter.dtype == torch.float32 for parameter in network.parameters())
+    assert losses[-1]["total"] < losses[0]["total"]
 
 
 def test_an_existing_checkpoint_is_not_overwritten(tmp_path: Path) -> None:

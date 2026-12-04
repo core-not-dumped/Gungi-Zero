@@ -76,6 +76,48 @@ def evaluate_batch(
     return evaluate_boards(network, np.stack(boards), device)
 
 
+# 신경망을 계산하는 정밀도의 이름. 첫 번째가 기본이다. "bf16" 은 CUDA 에서만 합성곱·행렬곱을
+# bfloat16 으로 하고(가중치·출력은 float32) 다른 장치에서는 "fp32" 와 같다 (ADR-0008 의 고침).
+PRECISIONS = ("fp32", "bf16")
+
+
+def low_precision(precision: str, device: torch.device | str) -> bool:
+    """`precision` 이 `device` 에서 bfloat16 으로 계산하는가."""
+    if precision not in PRECISIONS:
+        raise ValueError(f"모르는 정밀도다: {precision!r}")
+    return precision == "bf16" and torch.device(device).type == "cuda"
+
+
+def prepare_precision(module: torch.nn.Module, precision: str, device: torch.device | str) -> None:
+    """bfloat16 으로 계산하면 합성곱 가중치를 `channels_last` 로 둔다. 텐서 코어가 이 배치를 바로
+    읽어 빠르다(fp32 에서는 느려 하지 않는다, `docs/speedup.md`). 값은 그대로이고, 이미 그렇게 둔
+    모듈에서는 아무것도 하지 않는다."""
+    if low_precision(precision, device):
+        module.to(memory_format=torch.channels_last)
+
+
+class Autocast:
+    """`network` 를 bfloat16 autocast 안에서 부르는 `Network`. 입력은 `channels_last` 로 바꾸고 출력은
+    float32 로 돌려준다 — 부르는 쪽(탐색, Rust)은 정밀도를 모른다.
+
+    `nn.Module` 이 아니어서 `state_dict` 이름을 바꾸지 않는다. CUDA graph 로 기록할 수 있게 autocast 의
+    가중치 변환 기억은 끈다.
+    """
+
+    def __init__(self, network: Network) -> None:
+        self._network = network
+
+    @property
+    def training(self) -> bool:
+        return bool(getattr(self._network, "training", False))
+
+    def __call__(self, boards: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        boards = boards.contiguous(memory_format=torch.channels_last)
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            logits, values = self._network(boards)
+        return logits.float(), values.float()
+
+
 def evaluate_boards(
     network: Network, boards: npt.NDArray[np.float32], device: torch.device | str = "cpu"
 ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]:

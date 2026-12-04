@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from ai.graphed import GraphedNetwork, recorded_sizes
+from ai.network import Autocast
 from ai.resnet import ResNet, ResNetConfig
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA 가 없다")
@@ -107,3 +108,17 @@ def test_a_new_recording_follows_weights_changed_in_place() -> None:
 def test_a_network_in_training_mode_is_refused() -> None:
     with pytest.raises(ValueError):
         GraphedNetwork(network().train(), SHAPE, 8, "cuda")
+
+
+def test_a_bf16_recording_answers_close_to_the_network_in_float32() -> None:
+    plain = network()
+    graphed = GraphedNetwork(Autocast(plain), SHAPE, 8, "cuda")
+    inputs = boards(5)
+
+    with torch.no_grad():
+        logits, values = graphed(inputs)
+        expected_logits, expected_values = plain(inputs)
+
+    assert logits.dtype == values.dtype == torch.float32
+    torch.testing.assert_close(logits, expected_logits, atol=5e-2, rtol=5e-2)
+    torch.testing.assert_close(values, expected_values, atol=5e-2, rtol=5e-2)

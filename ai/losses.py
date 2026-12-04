@@ -94,12 +94,14 @@ def batch_losses(
 def _outputs(
     network: torch.nn.Module, boards: torch.Tensor, heads: AuxiliaryHeads
 ) -> TrainingOutputs:
-    """배우는 머리의 출력. 보조 머리를 배우지 않으면 정책과 가치만 부른다."""
+    """배우는 머리의 출력. 보조 머리를 배우지 않으면 정책과 가치만 부른다. 손실을 float32 로 계산하게
+    출력은 float32 로 바꾼다 — bfloat16 autocast 안에서 부르면 낮은 정밀도로 나온다."""
     if heads == AuxiliaryHeads():
         policy, value = network(boards)
-        return TrainingOutputs(policy, value)
+        return TrainingOutputs(policy.float(), value.float())
     assert isinstance(network, AuxiliaryNetwork)
-    return network.training_outputs(boards)
+    outputs = network.training_outputs(boards)
+    return TrainingOutputs(*(None if output is None else output.float() for output in outputs))
 
 
 def _value_target(sample: TrainingSample, mix: float) -> float:

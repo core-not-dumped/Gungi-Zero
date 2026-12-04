@@ -50,6 +50,7 @@ MCTS·자가 대국·학습 루프는 프레임워크 없이 직접 구현한다
 - 학습 샘플은 합법수의 자리만 저장한다(`TrainingSample.policy`). 모든 게임이 같고, 같은 시드의 학습 결과는 줄이기 전과 같다.
 - 시작 판은 `scripts/shared/middle_openings.json` 의 수순을 다시 둔다. **규칙을 바꾸면** `uv run python -m scripts.draw_openings --game middle-gungi --workers 16`(약 25분)으로 다시 뽑고 `scripts/shared/openings.py` 와 ADR-0013 의 지문을 고친다.
 - 말 가치는 `scripts.compare_piece_values --game middle-gungi` 의 리그로 골랐다(big-sliders). 손패의 말도 센다.
+- 군의(미니·미들)의 자가 대국 평가와 학습은 기본이 bfloat16 이다(`TrainingConfig.precision`, CUDA 에서만, 가중치·손실은 float32, 소유자 결정 2026-12-04, ADR-0008 의 고침). 한 세대가 1.8배 빨라진다. fp32 와의 학습 비교는 하지 않았다. `--precision fp32|bf16` 으로 바꾼다(나노·틱택토 기본은 fp32). 채점·`rate`·대국 화면은 fp32 다.
 - `--self-play-engine rust` 로 자가 대국을 Rust 로 둘 수 있다(2026-12-04). 손패는 Rust 에서 판 뒤에 붙는 칸 둘에 담는다(ADR-0012). 손패가 다른 국면은 답 기억에서도 다른 국면이다. `scripts.benchmark --game middle-gungi` 로 잰다(기본 측정 대상은 아니다).
 - 탐색 AI 깊이 1 이 랜덤 AI 를 모두 이겨 둘의 차이를 잴 수 없다. Elo 는 `scripts.rate --game middle-gungi --method gumbel --search-depths 1 2 3 --weak-search` 로 재서 약한 탐색 AI(깊이 1 의 90%·50%, 깊이 2 의 10%)로 사이를 잇는다. 이어서 잰 차이는 바로 두어 잰 차이보다 작게 나올 수 있어, 같은 방법으로 잰 점수끼리만 비교한다. 미니에는 쓰지 않는다.
 

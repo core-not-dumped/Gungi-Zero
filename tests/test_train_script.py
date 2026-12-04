@@ -389,6 +389,16 @@ def test_the_engine_is_part_of_the_resume_settings_but_not_the_default() -> None
     assert summary(self_play_engine="rust") != summary()
 
 
+def test_the_precision_is_part_of_the_resume_settings_but_not_the_default() -> None:
+    def summary(**training) -> str:
+        return config_hash({"training": {"batch_size": 4, **training}})
+
+    # 정밀도를 고르기 전에 저장한 학습도 기본(fp32)으로 이을 수 있다.
+    assert summary(precision="fp32") == summary()
+    assert summary(precision="bf16") != summary()
+    assert summary(self_play_engine="python", precision="fp32") == summary()
+
+
 def test_the_shape_of_the_policy_output_is_part_of_the_resume_settings_but_not_the_default() -> (
     None
 ):
