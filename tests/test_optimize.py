@@ -736,7 +736,8 @@ def test_the_middle_values_keep_the_network_and_add_the_gumbel_candidates() -> N
     assert min(seen["learning_rate"]) >= 1e-4 and max(seen["learning_rate"]) <= 1e-3
     assert min(seen["simulations"]) >= 64 and max(seen["simulations"]) <= 300
     assert min(seen["weight_decay"]) >= 1e-5 and max(seen["weight_decay"]) <= 1e-3
-    assert set(seen["weight_average_decay"]) == {0.0, 0.99, 0.999}
+    # 학습 방법 M1~M7 은 시도가 고르지 않고 항상 켠다.
+    assert "weight_average_decay" not in seen
     assert 10 <= min(seen["buffer_generations"]) < 20
     assert 80 < max(seen["buffer_generations"]) <= 100
 
@@ -754,7 +755,6 @@ def test_the_middle_values_keep_the_network_and_add_the_gumbel_candidates() -> N
                     "c_scale": 0.5,
                     "considered": 32,
                     "weight_decay": 3e-4,
-                    "weight_average_decay": 0.99,
                 }
             ),
             "gumbel",
@@ -763,8 +763,25 @@ def test_the_middle_values_keep_the_network_and_add_the_gumbel_candidates() -> N
     )
     assert setup.training.self_play.gumbel is not None
     assert setup.training.self_play.gumbel.considered == 32
-    assert (setup.training.weight_decay, setup.training.weight_average_decay) == (3e-4, 0.99)
+    assert setup.training.weight_decay == 3e-4
     assert (setup.network.blocks, setup.network.channels) == (10, 128)
+
+
+@pytest.mark.parametrize("game", ["mini-gungi", "middle-gungi"])
+def test_the_training_methods_are_always_on_for_gumbel_gungi(game: str) -> None:
+    """M1~M7 은 군의 학습에서 항상 켠다(소유자 결정). M5 는 Gumbel 에서만 켤 수 있다."""
+    training = optimize.apply_overrides(SETUPS[game], {"method": "gumbel"}).training
+
+    assert training.soft_policy_weight > 0  # M1
+    assert training.opponent_policy_weight > 0  # M2
+    assert training.short_value_weight > 0  # M3
+    assert training.value_mix > 0  # M4
+    assert training.surprise_fraction > 0  # M5
+    assert training.learning_rate_decay_generations > 0  # M6
+    assert training.weight_average_decay > 0  # M7
+    # 틱택토·나노는 검증을 마친 설정이라 그대로다.
+    assert SETUPS["nano-gungi"].training.soft_policy_weight == 0
+    assert optimize.training_methods(game, "gumbel").startswith("soft_policy_weight=8.0")
 
 
 def test_a_middle_trial_plays_in_rust_and_needs_a_panel_checkpoint(
@@ -846,6 +863,33 @@ def test_a_middle_trial_is_pruned_on_the_cheap_opponents_and_scored_once_at_the_
     ]
     assert options_seen[0]["openings"] == optimize.MIDDLE_PANEL_OPENINGS == 30
     assert trial.value == 7.0
+
+
+def test_a_middle_trial_trains_with_all_the_methods_and_lowers_the_rate_over_its_generations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """시도는 M1~M7 을 켜고 학습한다. 학습률은 시도의 세대 수에 걸쳐 내린다 (M6). study 에 방법의
+    값이 남아, 방법이 다른 시도를 같은 study 에서 돌릴 수 없다."""
+    world = fake_world(monkeypatch, lambda number, generation: 0)
+    monkeypatch.setattr(
+        optimize, "panel_scorer", lambda *a, **k: ("fingerprint", lambda *args: {"total": 1.0})
+    )
+    checkpoint = tmp_path / "short.pt"
+    checkpoint.write_bytes(b"x")
+    run = middle_arguments(tmp_path, "--trials", "1", "--panel-checkpoint", str(checkpoint))
+
+    optimize.main(run)
+
+    [(setup, generations)] = world["setups"]
+    training = setup.training
+    assert training.soft_policy_weight > 0 and training.opponent_policy_weight > 0
+    assert training.short_value_weight > 0 and training.value_mix > 0
+    assert training.surprise_fraction > 0 and training.weight_average_decay > 0
+    assert training.learning_rate_decay_generations == generations
+    study = load(tmp_path, "middle-optuna")
+    assert study.user_attrs["training_methods"] == optimize.training_methods(
+        "middle-gungi", "gumbel"
+    )
 
 
 def test_the_panel_is_scored_in_several_processes_for_the_middle_only(

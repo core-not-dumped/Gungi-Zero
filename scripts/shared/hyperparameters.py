@@ -234,7 +234,21 @@ MINI_GUNGI_TRAINING = TrainingConfig(
     # 학습하지 않은 신경망으로 4 에서 더 빨라지지 않았다 (17.8 → 13.9초/세대). 200수까지 가는
     # 대국 한 판이 세대 시간의 바닥이다. 학습한 신경망의 대국 길이로 5단계에서 다시 잰다.
     self_play_workers=4,
+    # 6단계의 학습 방법 M1~M7 은 군의 학습에서 항상 켠다 (소유자 결정, 2026-12-04). 값은 각 방법의
+    # 첫 값이고 Elo 로 고른 것이 아니다 (`.scratch/training-methods/issues/01`). M5 는 Gumbel 에서만
+    # 켤 수 있어 `scripts.shared.setups.with_method` 가 켠다. M8(신경망)은 게임의 신경망 설정이다.
+    # M6 은 100세대에 걸쳐 내린다. 더 길게 학습하면 `--learning-rate-decay-generations` 로 늘린다.
+    soft_policy_weight=8.0,
+    opponent_policy_weight=0.15,
+    short_value_weight=0.6,
+    short_value_horizons=(3.0, 10.0),
+    value_mix=0.25,
+    learning_rate_decay_generations=100,
+    learning_rate_final_fraction=0.1,
+    weight_average_decay=0.999,
 )
+# M5 의 첫 값 (KataGo). Gumbel 자가 대국에만 켠다.
+GUMBEL_SURPRISE_FRACTION = 0.5
 MINI_GUNGI_EVALUATION_SIMULATIONS = 100
 # Gumbel 로 학습할 때의 자가 대국 시작 (ADR-0010, 틱택토의 교훈). 24% 는 초기 국면, 나머지는 초기
 # 국면에서 0~8수를 무작위로 둔 판이다. 시험 시작 판과 `board_key` 가 같거나 끝난 판은 다시 뽑는다.

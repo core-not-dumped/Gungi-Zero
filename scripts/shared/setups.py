@@ -16,6 +16,7 @@ from games.nano_gungi import NANO_GUNGI
 from games.tictactoe import SIZE, TicTacToe
 from scripts.shared.hyperparameters import (
     GUMBEL,
+    GUMBEL_SURPRISE_FRACTION,
     MIDDLE_GUNGI_EVALUATION_SIMULATIONS,
     MIDDLE_GUNGI_GUMBEL_C_SCALE,
     MIDDLE_GUNGI_GUMBEL_INITIAL_START_FRACTION,
@@ -95,7 +96,11 @@ def with_method(setup: GameSetup, method: str) -> GameSetup:
         raise ValueError("PUCT 의 루트 노이즈와 temperature 수는 하이퍼파라미터에서 고른다")
     c_scale = GUMBEL_C_SCALES.get(setup.name, GUMBEL.c_scale)
     gumbel = SelfPlayConfig(self_play.simulations, gumbel=replace(GUMBEL, c_scale=c_scale))
-    setup = replace(setup, training=replace(setup.training, self_play=gumbel))
+    training = replace(setup.training, self_play=gumbel)
+    # 군의 학습은 M5 도 항상 켠다. M5 는 Gumbel 에서만 켤 수 있어 여기서 켠다.
+    if setup.name in GUMBEL_STARTS:
+        training = replace(training, surprise_fraction=GUMBEL_SURPRISE_FRACTION)
+    setup = replace(setup, training=training)
     # temperature 가 없어 드문 국면을 겪지 못하므로 시작 판을 섞는 게임 (ADR-0010).
     if setup.name in GUMBEL_STARTS:
         fraction, plies = GUMBEL_STARTS[setup.name]

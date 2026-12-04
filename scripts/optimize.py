@@ -113,8 +113,6 @@ MINI_SIMULATIONS_RANGE = (32, 200)
 MIDDLE_LEARNING_RATE_RANGE = (1e-4, 1e-3)
 MIDDLE_SIMULATIONS_RANGE = (64, 300)
 MIDDLE_WEIGHT_DECAY_RANGE = (1e-5, 1e-3)
-# 0 은 가중치 평균을 끈다 (M7).
-MIDDLE_WEIGHT_AVERAGE_DECAYS = (0.0, 0.99, 0.999)
 # 세대 수. **잠정**: 상한은 샘플 한 건의 메모리를 재고 다시 정한다 (티켓 04).
 MIDDLE_BUFFER_RANGE = (10, 100)
 # Gumbel 의 후보 수 (스펙).
@@ -254,9 +252,6 @@ def suggest_mini(
         values["weight_decay"] = trial.suggest_float(
             "weight_decay", *MIDDLE_WEIGHT_DECAY_RANGE, log=True
         )
-        values["weight_average_decay"] = trial.suggest_categorical(
-            "weight_average_decay", list(MIDDLE_WEIGHT_AVERAGE_DECAYS)
-        )
         return values
     blocks, channels = NETWORKS[trial.suggest_categorical("network", list(NETWORKS))]
     return {**values, "blocks": blocks, "channels": channels}
@@ -268,8 +263,8 @@ def first_trials(game: str, method: str = MINI_METHOD) -> tuple[dict[str, Any], 
     first = tuple({**params, **_MINI_FIRST_BY_METHOD[method]} for params in MINI_FIRST_TRIALS)
     if game == MIDDLE:
         # 신경망은 고정이고, 후보 수는 미니의 16 이다.
-        # 가중치 감쇠는 지금 값 1e-4, 가중치 평균은 끈 상태다.
-        extra = {"weight_decay": 1e-4, "weight_average_decay": 0.0}
+        # 가중치 감쇠는 지금 값 1e-4 다. 학습 방법 M1~M7 은 고르지 않고 항상 켠다.
+        extra = {"weight_decay": 1e-4}
         if method == "gumbel":
             extra["considered"] = 16
         return tuple(
@@ -468,6 +463,8 @@ def _mini_objective(
             args.budget, overrides["episodes_per_generation"], overrides["simulations"]
         )
         every, reports, final = report_schedule(generations)
+        # M6: 학습률은 시도의 세대 수에 걸쳐 끝 값까지 내린다.
+        overrides = {**overrides, "learning_rate_decay_generations": generations}
         if args.game == MIDDLE:
             # 마지막 점수는 마지막 세대 하나만 채점한다. 전체 패널은 미니보다 비싸다 (ADR-0013 §8).
             final = final[-1:]
@@ -772,6 +769,23 @@ def _panel_scorer(
         parser.error(str(error))
 
 
+def training_methods(game: str, method: str) -> str:
+    """시도가 쓰는 학습 방법 M1~M7 의 값(학습률을 내리는 세대 수는 시도마다 정한다). study 에
+    남겨, 방법이 다른 시도를 한 study 에서 견주지 않게 한다."""
+    training = apply_overrides(SETUPS[game], {"method": method}).training
+    names = (
+        "soft_policy_weight",
+        "opponent_policy_weight",
+        "short_value_weight",
+        "short_value_horizons",
+        "value_mix",
+        "surprise_fraction",
+        "learning_rate_final_fraction",
+        "weight_average_decay",
+    )
+    return ", ".join(f"{name}={getattr(training, name)}" for name in names)
+
+
 def _keep_the_same(
     parser: argparse.ArgumentParser, study: optuna.Study, values: Mapping[str, Any]
 ) -> None:
@@ -789,7 +803,12 @@ def _optimize_mini(
     parser: argparse.ArgumentParser, args: argparse.Namespace, study: optuna.Study
 ) -> int:
     fingerprint, score = _panel_scorer(parser, args)
-    fixed = {"panel": fingerprint, "method": args.method, "seed": args.seed}
+    fixed = {
+        "panel": fingerprint,
+        "method": args.method,
+        "seed": args.seed,
+        "training_methods": training_methods(args.game, args.method),
+    }
     if args.policy_head:
         fixed["policy_head"] = args.policy_head
     _keep_the_same(parser, study, fixed)
@@ -829,7 +848,12 @@ def _confirm_mini(
     if args.seed == source.user_attrs["seed"]:
         parser.error(f"--seed 는 원래 study 의 시드({args.seed})와 달라야 한다")
     fingerprint, score = _panel_scorer(parser, args)
-    shared = {"budget": args.budget, "panel": fingerprint, "method": args.method}
+    shared = {
+        "budget": args.budget,
+        "panel": fingerprint,
+        "method": args.method,
+        "training_methods": training_methods(args.game, args.method),
+    }
     if args.policy_head:
         shared["policy_head"] = args.policy_head
     _keep_the_same(parser, source, shared)
